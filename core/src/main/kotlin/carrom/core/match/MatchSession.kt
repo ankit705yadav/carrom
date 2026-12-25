@@ -1,7 +1,10 @@
 package carrom.core.match
 
+import carrom.core.net.Caps
 import carrom.core.net.Msg
+import carrom.core.net.Names
 import carrom.core.net.Protocol
+import carrom.core.net.Refusal
 import carrom.core.net.Transport
 import carrom.core.net.toDto
 import carrom.core.net.toState
@@ -24,6 +27,10 @@ import carrom.core.sim.World
  * shooter's board and counts a desync, so play continues and the slip is
  * visible.
  *
+ * The host has one seat to give. It goes to the first caller whose build
+ * simulates as this one does and who is not still holding some other game,
+ * and stays theirs until the host frees it.
+ *
  * Not thread-safe. Call everything, including the transport callbacks, from
  * one thread.
  */
@@ -35,6 +42,11 @@ class MatchSession(
     private val transport: Transport?,
     /** Only ever different from [SIM_VERSION] in a test. */
     private val simVersion: Int = SIM_VERSION,
+    /** What the local player calls themselves, told to the other side. */
+    localName: String = "",
+    /** The other player's name and whether they had left, when a saved game is taken up again. */
+    peerName: String = "",
+    peerLeft: Boolean = false,
 ) : Transport.Listener {
 
     interface Listener {
@@ -43,6 +55,9 @@ class MatchSession(
 
         /** The settled board or the connection changed: redraw and save. */
         fun onChanged() {}
+
+        /** Host only: the caller on the line belongs in this game, and the other seat is theirs. */
+        fun onPeerSeated() {}
     }
 
     /** Where the opponent is aiming, as last heard. Velocity is what a release would send. */
@@ -80,6 +95,27 @@ class MatchSession(
      * versions match.
      */
     var versionMismatch: Boolean = false
+        private set
+
+    private val localName = Names.clean(localName)
+
+    /** What the other player calls themselves, or empty if they have not said. */
+    var peerName: String = Names.clean(peerName)
+        private set
+
+    /** What the other player's build can do beyond playing, as the bits in [Caps]. */
+    var peerCaps: Int = Caps.NONE
+        private set
+
+    /**
+     * The other player has left this game for good: they said so, or this is
+     * the joiner and the host has gone on to another game.
+     */
+    var peerLeft: Boolean = peerLeft
+        private set
+
+    /** Joiner only: the host turned this device away because the other seat is somebody else's. */
+    var refused: Boolean = false
         private set
 
     /** The opponent's shot has been replayed here and their board has not arrived yet. */
@@ -130,6 +166,25 @@ class MatchSession(
     fun isLocalTurn(): Boolean = !state.isOver && (localSeat == null || state.colourOf(localSeat) == state.toMove)
 
     fun canShoot(): Boolean = isLocalTurn() && !isRolling && !awaitingResult && connected && synced
+
+    /** Tell the other player this device is leaving the game. Close the transport afterwards. */
+    fun leave() {
+        send(Msg.Leave(state.board))
+    }
+
+    /** Host only: the other player is gone and somebody new may take their seat. */
+    fun forgetPeer() {
+        peerLeft = false
+        peerName = ""
+        peerCaps = Caps.NONE
+        listener?.onChanged()
+    }
+
+    /** Joiner only: about to ask the host again after being turned away. */
+    fun askAgain() {
+        refused = false
+        listener?.onChanged()
+    }
 
     /** Release the striker. Returns false if the shot is not allowed right now. */
     fun shoot(strikerX: Double, vx: Double, vy: Double): Boolean {
@@ -250,7 +305,7 @@ class MatchSession(
         if (isRolling) finishShot()
         awaitingResult = false
         pendingResult = null
-        send(Msg.Sync(state.toDto(), state.hash(), localWantsRematch, simVersion))
+        send(Msg.Sync(state.toDto(), state.hash(), localWantsRematch, simVersion, localName, Caps.NONE))
         listener?.onChanged()
     }
 
@@ -287,7 +342,26 @@ class MatchSession(
             is Msg.Result -> onResult(msg)
             is Msg.Aim -> onAim(msg)
             is Msg.Rematch -> onRematch(msg)
+            is Msg.Leave -> onLeave()
+            is Msg.Refused -> onRefused(msg)
         }
+    }
+
+    private fun onLeave() {
+        peerLeft = true
+        remoteAim = null
+        remoteWantsRematch = false
+        listener?.onChanged()
+    }
+
+    private fun onRefused(msg: Msg.Refused) {
+        if (isHost) return
+        when (msg.why) {
+            Refusal.FULL -> refused = true
+            Refusal.ENDED -> peerLeft = true
+        }
+        synced = false
+        listener?.onChanged()
     }
 
     private fun onSync(msg: Msg.Sync) {
@@ -303,6 +377,23 @@ class MatchSession(
         if (theirs == null || theirs.hash() != msg.hash) return
 
         val sameMatch = theirs.matchId == state.matchId
+        // One side is still holding a game the host has since left or
+        // replaced. A joiner that has not been in any game yet holds match 0.
+        if (!sameMatch && theirs.matchId != 0L && state.matchId != 0L) {
+            if (isHost) {
+                send(Msg.Refused(Refusal.ENDED))
+                transport?.hangUp()
+            } else {
+                peerLeft = true
+                listener?.onChanged()
+            }
+            return
+        }
+        peerName = Names.clean(msg.name)
+        peerCaps = msg.caps
+        peerLeft = false
+        if (isHost) listener?.onPeerSeated()
+
         val ahead = order(theirs, state)
         val take = when {
             // The host decides which match this is.

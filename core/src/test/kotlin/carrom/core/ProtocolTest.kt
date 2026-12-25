@@ -6,6 +6,7 @@ import carrom.core.match.Rng
 import carrom.core.net.MemoryLink
 import carrom.core.net.Msg
 import carrom.core.net.Protocol
+import carrom.core.net.Refusal
 import carrom.core.net.toDto
 import carrom.core.net.toState
 import carrom.core.rules.Rules
@@ -406,6 +407,125 @@ class ProtocolTest {
         assertEquals(1, (Protocol.decode(old.encodeToByteArray()) as Msg.Sync).v)
         val current = Protocol.encode(Msg.Sync(Rules.newMatch(9L).toDto(), 1L, false, v = 2)).decodeToString()
         assertEquals(2, (Protocol.decode(current.encodeToByteArray()) as Msg.Sync).v)
+    }
+
+    /** Counts the times a host session says the caller may keep the seat. */
+    private class Seats : MatchSession.Listener {
+        var given = 0
+        override fun onPeerSeated() {
+            given++
+        }
+    }
+
+    @Test
+    fun namesCrossOnConnectingAndAreCleaned() {
+        val link = MemoryLink()
+        val host = MatchSession(SEAT_HOST, isHost = true, Rules.newMatch(5L), link.a, localName = "  Meera  ")
+        val guest = MatchSession(SEAT_GUEST, isHost = false, Rules.newMatch(0L), link.b, localName = "A\u202Enna\nWWWWWWWWWWWWWWWW")
+        assertEquals("", host.peerName)
+        link.a.connect()
+        link.b.connect()
+        link.pump()
+        assertEquals("Meera", guest.peerName)
+        // The direction override and the line break are gone, and it is cut to length.
+        assertEquals("AnnaWWWWWWWW", host.peerName)
+
+        // A build from before names existed sends none.
+        val old = Protocol.encode(Msg.Sync(Rules.newMatch(5L).toDto(), 1L, false, v = 3)).decodeToString()
+        assertFalse(old.contains("name") || old.contains("caps"))
+        assertEquals("", (Protocol.decode(old.encodeToByteArray()) as Msg.Sync).name)
+    }
+
+    @Test
+    fun leavingTellsTheOtherPlayerWhoStopsWaiting() {
+        val t = Table()
+        t.connect()
+        t.play(Rng(3))
+        assertFalse(t.host.peerLeft)
+
+        t.guest.leave()
+        t.link.b.close()
+        t.link.pump()
+        assertTrue("the host was not told", t.host.peerLeft)
+        assertFalse(t.host.connected)
+        assertFalse(t.host.canShoot())
+
+        // The same player joining again with the invite takes the game up where it was.
+        val back = MatchSession(SEAT_GUEST, isHost = false, Rules.newMatch(0L), t.link.b)
+        t.link.b.connect()
+        t.link.restore()
+        t.link.pump()
+        assertFalse(t.host.peerLeft)
+        assertEquals(t.host.state.hash(), back.state.hash())
+        assertEquals(1, back.state.turn)
+    }
+
+    @Test
+    fun theSeatGoesOnlyToACallerWhoCanPlayThisGame() {
+        // A different version of the simulation: no seat.
+        val link = MemoryLink()
+        val seats = Seats()
+        val host = MatchSession(SEAT_HOST, isHost = true, Rules.newMatch(9L), link.a, simVersion = 2)
+        host.listener = seats
+        MatchSession(SEAT_GUEST, isHost = false, Rules.newMatch(0L), link.b, simVersion = 1)
+        link.a.connect()
+        link.b.connect()
+        link.pump()
+        assertEquals(0, seats.given)
+
+        // The same version: the seat is theirs, and again each time they come back.
+        val t = Table()
+        val given = Seats()
+        t.host.listener = given
+        t.connect()
+        assertEquals(1, given.given)
+        t.link.drop()
+        t.link.restore()
+        t.link.pump()
+        assertEquals(2, given.given)
+    }
+
+    @Test
+    fun aCallerStillHoldingAnotherGameIsToldItIsOver() {
+        val link = MemoryLink()
+        val seats = Seats()
+        // The host left the game the guest remembers and has started another.
+        val host = MatchSession(SEAT_HOST, isHost = true, Rules.newMatch(77L), link.a)
+        host.listener = seats
+        val stale = Rules.newMatch(42L).also { it.turn = 6 }
+        val guest = MatchSession(SEAT_GUEST, isHost = false, stale, link.b)
+        link.a.connect()
+        link.b.connect()
+        link.pump()
+
+        assertEquals("the stale caller took the seat", 0, seats.given)
+        assertFalse(host.synced)
+        assertTrue("the guest was not told", guest.peerLeft)
+        assertEquals("the guest swapped its game for the host's new one", 42L, guest.state.matchId)
+        assertFalse(guest.canShoot())
+        // The host hung up on them, so the line is free for whoever was really invited.
+        assertFalse(host.connected)
+    }
+
+    @Test
+    fun beingTurnedAwayFromAFullGameIsRemembered() {
+        val link = MemoryLink()
+        val guest = MatchSession(SEAT_GUEST, isHost = false, Rules.newMatch(0L), link.b)
+        link.a.connect()
+        link.b.connect()
+        guest.onMessage(Protocol.encode(Msg.Refused(Refusal.FULL)))
+        assertTrue(guest.refused)
+        assertFalse(guest.peerLeft)
+        guest.askAgain()
+        assertFalse(guest.refused)
+
+        guest.onMessage(Protocol.encode(Msg.Refused(Refusal.ENDED)))
+        assertTrue(guest.peerLeft)
+
+        // A reason from a later version of the app is not one this build knows, and is dropped whole.
+        assertNull(Protocol.decode("""{"t":"refused","why":"SOMETHING_NEW"}""".encodeToByteArray()))
+        // So is a kind of message it has never heard of.
+        assertNull(Protocol.decode("""{"t":"say","text":"hello"}""".encodeToByteArray()))
     }
 
     private fun <T : Any> assertNotNullAnd(value: T?): T {

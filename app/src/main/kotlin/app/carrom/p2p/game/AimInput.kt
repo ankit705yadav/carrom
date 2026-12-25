@@ -123,4 +123,4 @@ internal class Trail {
 private const val SETTLE_MILLIS = 50L
 
 /** A finger that moved less than this in that time was holding still and skidded off. */
-private const val SKID_DP = 10
+internal const val SKID_DP = 10

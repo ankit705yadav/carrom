@@ -3,7 +3,8 @@ package carrom.core.net
 /**
  * Two [Transport]s joined inside one process, for tests. Nothing moves until
  * [pump] is called, so a test decides exactly when messages arrive, and
- * [drop] and [restore] stand in for a lost and regained connection.
+ * [drop] and [restore] stand in for a lost and regained connection. An end
+ * that hangs up or closes is cut off at the end of the next [pump].
  */
 class MemoryLink {
     val a: Transport = End()
@@ -37,11 +38,19 @@ class MemoryLink {
             if (up) other.inbox.addLast(frame.copyOf())
         }
 
+        override fun hangUp() {
+            if (up) hangingUp = true
+        }
+
         override fun close() {
             wanted = false
-            drop()
+            // What was queued still arrives, as it does on a real connection.
+            if (up) hangingUp = true
         }
     }
+
+    /** One end has asked to hang up: the connection goes once the queues are empty. */
+    private var hangingUp = false
 
     /** Deliver queued messages, including replies, until both sides are quiet. */
     fun pump(): Int {
@@ -59,11 +68,13 @@ class MemoryLink {
                 }
             }
         }
+        if (hangingUp) drop()
         return delivered
     }
 
     /** Lose the connection. Anything still queued is lost with it. */
     fun drop() {
+        hangingUp = false
         if (!up) return
         up = false
         (a as End).inbox.clear()

@@ -14,9 +14,12 @@ val keystore = Properties().apply {
 }
 val hasKeystore = keystore.getProperty("storeFile") != null
 
-// Phones are arm64-v8a or, if old, armeabi-v7a. x86_64 is the emulator.
-val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+// Phones are arm64-v8a or, if old, armeabi-v7a. x86_64 is the emulator, which
+// only test builds are for: it would add 15 MB to everybody's download.
+val phones = listOf("arm64-v8a", "armeabi-v7a")
+val emulator = "x86_64"
 val splitAbis = providers.gradleProperty("splitAbis").isPresent
+val asVersion = providers.gradleProperty("asVersion").orNull
 
 android {
     namespace = "app.carrom.p2p"
@@ -30,11 +33,13 @@ android {
         // iroh's Android library needs 24; 26 adds adaptive icons.
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        // `-PasVersion=0.2.9` builds this same code calling itself an older
+        // version, to watch it find and fetch the real one.
+        versionCode = if (asVersion != null) 1 else 3
+        versionName = asVersion ?: "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Leave out the processor types no supported device has.
-        if (!splitAbis) ndk { abiFilters += abis }
+        if (!splitAbis) ndk { abiFilters += phones }
     }
 
     buildFeatures {
@@ -58,11 +63,24 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (!splitAbis) ndk { abiFilters += emulator }
+        }
         release {
-            // JNA and iroh's generated bindings are reached by reflection, so
-            // shrinking needs keep rules that have not been written yet.
-            isMinifyEnabled = false
+            // Most of Compose and the other libraries is never used here.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
             if (hasKeystore) signingConfig = signingConfigs.getByName("release")
+        }
+        // The release as it is shrunk, but listening to the test scripts. A
+        // debuggable build would not do: it is not optimised, so what breaks
+        // in a release could still work there.
+        create("shrunk") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            signingConfig = signingConfigs.getByName("debug")
+            if (!splitAbis) ndk { abiFilters += emulator }
         }
     }
 
@@ -73,14 +91,24 @@ android {
         abi {
             isEnable = splitAbis
             reset()
-            include(*abis.toTypedArray())
+            include(*phones.toTypedArray(), emulator)
             isUniversalApk = false
         }
     }
 
+    sourceSets {
+        getByName("shrunk").kotlin.directories.add("src/debug/kotlin")
+    }
+
     packaging {
+        // Compress iroh's native library. Android unpacks it on installing.
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
+            // iroh's jar also carries its library for desktop computers.
+            excludes += setOf("/win32-*/**", "/darwin-*/**", "/linux-*/**")
         }
     }
 }

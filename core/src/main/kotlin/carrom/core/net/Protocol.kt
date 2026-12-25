@@ -113,20 +113,70 @@ sealed class Msg {
     /**
      * Sent by both sides on every connect, so a stale device can catch up.
      * [v] is the sender's [carrom.core.sim.SIM_VERSION]; builds from before
-     * that existed do not send it, and read as version 1.
+     * that existed do not send it, and read as version 1. [name] is what the
+     * sender calls themselves, and [caps] what else their build can do, as
+     * the bits in [Caps].
      */
     @Serializable
     @SerialName("sync")
-    class Sync(val state: StateDto, val hash: Long, val wantsRematch: Boolean, val v: Int = 1) : Msg()
+    class Sync(
+        val state: StateDto,
+        val hash: Long,
+        val wantsRematch: Boolean,
+        val v: Int = 1,
+        val name: String = "",
+        val caps: Int = 0,
+    ) : Msg()
 
     /** Asks for, or agrees to, another board after [board]. */
     @Serializable
     @SerialName("rematch")
     class Rematch(val board: Int) : Msg()
+
+    /** The sender has left the game and is not coming back to it. */
+    @Serializable
+    @SerialName("leave")
+    class Leave(val board: Int = 0) : Msg()
+
+    /** The host will not let the receiver in, or not any more. */
+    @Serializable
+    @SerialName("refused")
+    class Refused(val why: Refusal) : Msg()
+}
+
+/** Why a host turns a caller away for good. */
+@Serializable
+enum class Refusal {
+    /** Somebody else holds the other seat. */
+    FULL,
+
+    /** The game the caller was in is over: the host left it, or has started another. */
+    ENDED,
+}
+
+/** What a build can do beyond playing, told to the other side in [Msg.Sync]. None yet. */
+object Caps {
+    const val NONE = 0
+}
+
+object Names {
+    const val MAX = 12
+
+    /** A name fit to show, whatever was sent. Empty if nothing is left of it. */
+    fun clean(text: String): String {
+        val plain = text.filterNot { it.isISOControl() || it.category in UNSEEN }.trim()
+        var cut = plain.take(MAX)
+        // Do not cut an emoji in half.
+        if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut = cut.dropLast(1)
+        return cut.trim()
+    }
+
+    // Direction overrides, zero-width characters and line separators.
+    private val UNSEEN = setOf(CharCategory.FORMAT, CharCategory.LINE_SEPARATOR, CharCategory.PARAGRAPH_SEPARATOR)
 }
 
 object Protocol {
-    private val json = Json {
+    val json = Json {
         ignoreUnknownKeys = true
         classDiscriminator = "t"
     }

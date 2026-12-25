@@ -57,12 +57,17 @@ import carrom.core.rules.SEAT_HOST
 import carrom.core.rules.ShotSummary
 import carrom.core.sim.COINS_PER_SIDE
 import carrom.core.sim.WHITE
+import carrom.net.IrohTransport
 import carrom.net.IrohTransport.Status
 import kotlinx.coroutines.flow.MutableStateFlow
 
 @Composable
 fun GameScreen(
     controller: GameController,
+    /** This app's version, and a newer one if one is known to be out. */
+    version: String,
+    newer: String?,
+    onVersionsDiffer: () -> Unit,
     onLeave: () -> Unit,
     onShare: (String) -> Unit,
     onCopy: (String) -> Unit,
@@ -86,16 +91,25 @@ fun GameScreen(
     val status by (transport?.status ?: idle).collectAsState()
     val ticket by (transport?.ticket ?: none).collectAsState()
 
+    val session = controller.session
+    val joining = controller.mode == Mode.GUEST && !controller.everConnected
+    // A host with nobody in the other seat goes on waiting for somebody who can play.
+    val differ = session.versionMismatch && !controller.inLobby && !controller.seatFree
+    LaunchedEffect(differ) {
+        if (differ) onVersionsDiffer()
+    }
+
     var confirmLeave by rememberSaveable { mutableStateOf(false) }
-    BackHandler { confirmLeave = true }
+    // Nothing is lost by going when there is no game yet, or none any more.
+    val leave = { if (joining || (controller.mode == Mode.GUEST && session.peerLeft)) onLeave() else confirmLeave = true }
+    BackHandler { leave() }
 
     Box(Modifier.fillMaxSize().background(Ink.Cloth).safeDrawingPadding()) {
         when {
-            controller.session.versionMismatch -> DifferentVersions(onClose = { confirmLeave = true })
-            controller.inLobby -> Lobby(controller, status, ticket, onShare, onCopy, onClose = { confirmLeave = true })
-            controller.mode == Mode.GUEST && !controller.everConnected ->
-                Joining(controller, status, onClose = onLeave)
-            else -> Table(controller, status, onLeave = { confirmLeave = true })
+            controller.inLobby -> Lobby(controller, status, ticket, onShare, onCopy, onClose = leave)
+            differ -> DifferentVersions(version, newer, onClose = leave)
+            joining -> Joining(controller, status, onClose = leave)
+            else -> Table(controller, status, onLeave = leave, onShare = onShare)
         }
     }
 
@@ -108,8 +122,13 @@ fun GameScreen(
             title = { Text("Leave this game?", style = Type.Heading) },
             text = {
                 Text(
-                    if (controller.mode == Mode.LOCAL) "The board and the score will be cleared."
-                    else "The board and the score will be cleared, and your opponent will be left waiting.",
+                    when {
+                        controller.mode == Mode.LOCAL -> "The board and the score will be cleared."
+                        controller.inLobby -> "Your friend will not be able to join until you create a game again."
+                        session.peerLeft || controller.seatFree -> "The board and the score will be cleared."
+                        else -> "The board and the score will be cleared, and ${friend(controller)} will be told you have left. " +
+                            "To take a break instead, switch to another app: the game waits for you."
+                    },
                     style = Type.Body,
                 )
             },
@@ -127,7 +146,7 @@ fun GameScreen(
 // --------------------------------------------------------------- the table
 
 @Composable
-private fun Table(controller: GameController, status: Status, onLeave: () -> Unit) {
+private fun Table(controller: GameController, status: Status, onLeave: () -> Unit, onShare: (String) -> Unit) {
     controller.revision
     val session = controller.session
     val state = session.state
@@ -168,8 +187,11 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
                 ) {
                     BoardView(controller)
                     when {
-                        state.isOver -> BoardOver(controller, onLeave)
-                        !local && !session.connected -> Away(controller, status)
+                        state.isOver -> BoardOver(controller, onLeave, onShare)
+                        local -> Unit
+                        session.peerLeft -> Left(controller, onLeave)
+                        controller.seatFree -> SeatFree(controller, onShare)
+                        !session.connected -> Away(controller, status)
                     }
                 }
 
@@ -194,8 +216,14 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
 private fun nameOf(controller: GameController, seat: Int): String = when {
     controller.mode == Mode.LOCAL -> if (seat == SEAT_HOST) "Player 1" else "Player 2"
     seat == controller.bottomSeat -> "You"
-    else -> "Opponent"
+    else -> controller.session.peerName.ifEmpty { "Opponent" }
 }
+
+/** The other player, as a sentence names them part of the way through. */
+private fun friend(controller: GameController): String = controller.session.peerName.ifEmpty { "your opponent" }
+
+/** The other player, as a sentence that starts with them names them. */
+private fun friendFirst(controller: GameController): String = controller.session.peerName.ifEmpty { "Your opponent" }
 
 /**
  * One player's side of the table: who they are, the coins they have pocketed
@@ -285,11 +313,11 @@ private fun notice(controller: GameController): String {
         session.isRolling -> ""
         !local && !session.connected -> ""
         session.awaitingResult -> "Checking the board with your opponent."
-        local -> if (state.turn == 0) "Place the striker with the slider, then drag back on the board and let go." else ""
+        local -> if (state.turn == 0) "Place the striker with the slider, then pull back and let go." else ""
         session.isLocalTurn() ->
-            if (state.turn == 0 && state.board == 1) "You break. Place the striker with the slider, then drag back on the board and let go."
+            if (state.turn == 0 && state.board == 1) "You break. Place the striker with the slider, then pull back and let go."
             else "Your turn."
-        else -> if (state.turn == 0) "Your opponent breaks." else "Your opponent is aiming."
+        else -> if (state.turn == 0) "${friendFirst(controller)} breaks." else "${friendFirst(controller)} is aiming."
     }
     return listOf(said, next).filter { it.isNotEmpty() }.joinToString(" ")
 }
@@ -298,7 +326,7 @@ private fun describe(shot: ShotSummary, controller: GameController): String {
     val who = when {
         controller.mode == Mode.LOCAL -> if (controller.session.state.seatOf(shot.shooter) == SEAT_HOST) "Player 1" else "Player 2"
         controller.session.localColour() == shot.shooter -> "You"
-        else -> "Your opponent"
+        else -> friendFirst(controller)
     }
     val back = shot.returned.size
     val coins = if (back == 1) "1 coin comes back" else "$back coins come back"
@@ -328,7 +356,7 @@ private fun Panel(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun BoardOver(controller: GameController, onLeave: () -> Unit) {
+private fun BoardOver(controller: GameController, onLeave: () -> Unit, onShare: (String) -> Unit) {
     controller.revision
     val session = controller.session
     val state = session.state
@@ -337,7 +365,7 @@ private fun BoardOver(controller: GameController, onLeave: () -> Unit) {
     val title = when {
         local -> "${nameOf(controller, winnerSeat)} wins the board"
         winnerSeat == controller.bottomSeat -> "You won the board"
-        else -> "Your opponent won the board"
+        else -> "${friendFirst(controller)} won the board"
     }
     val points = if (state.lastPoints == 1) "1 point" else "${state.lastPoints} points"
     val left = state.onBoard(1 - state.winner)
@@ -359,23 +387,39 @@ private fun BoardOver(controller: GameController, onLeave: () -> Unit) {
             }
         }
         Spacer(Modifier.height(16.dp))
+        val host = controller.mode == Mode.HOST
         when {
             local -> MainButton("Play next board", controller::requestRematch)
-            session.localWantsRematch -> Text("Waiting for your opponent to agree.", style = Type.Body, color = Ink.Marigold)
+            session.peerLeft -> {
+                Text("${friendFirst(controller)} left the game.", style = Type.Body, color = Ink.Marigold)
+                if (host) {
+                    Spacer(Modifier.height(10.dp))
+                    OtherButton("Let someone else join", controller::freeSeat)
+                }
+            }
+            controller.seatFree -> {
+                Text("Whoever joins with your invite plays the next board with you.", style = Type.Body, color = Ink.Marigold)
+                Spacer(Modifier.height(10.dp))
+                val ticket = controller.ticket
+                OtherButton("Share invite", onClick = { ticket?.let(onShare) }, enabled = ticket != null)
+            }
+            session.localWantsRematch -> Text("Waiting for ${friend(controller)} to agree.", style = Type.Body, color = Ink.Marigold)
             else -> {
                 if (session.remoteWantsRematch) {
-                    Text("Your opponent wants another board.", style = Type.Body, color = Ink.Marigold)
+                    Text("${friendFirst(controller)} wants another board.", style = Type.Body, color = Ink.Marigold)
                     Spacer(Modifier.height(10.dp))
                 }
                 MainButton("Play next board", controller::requestRematch, enabled = session.connected && session.synced)
             }
         }
-        Text(
-            "The other player breaks next.",
-            style = Type.Small,
-            color = Ink.Ivory.copy(alpha = 0.75f),
-            modifier = Modifier.padding(top = 10.dp),
-        )
+        if (local || !(session.peerLeft && !host)) {
+            Text(
+                "The other player breaks next.",
+                style = Type.Small,
+                color = Ink.Ivory.copy(alpha = 0.75f),
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
         LinkButton("Leave game", onLeave)
     }
 }
@@ -389,7 +433,7 @@ private fun Away(controller: GameController, status: Status) {
             when {
                 failed != null -> "Could not connect"
                 controller.stalled -> "Still trying to reconnect"
-                else -> "Your opponent is away"
+                else -> "${friendFirst(controller)} is away"
             },
             style = Type.Heading,
             color = Ink.Ivory,
@@ -399,7 +443,7 @@ private fun Away(controller: GameController, status: Status) {
             when {
                 failed != null -> failed.reason
                 controller.stalled ->
-                    "Make sure both phones are online and your opponent has the game open. " +
+                    "Make sure both phones are online and ${friend(controller)} has the game open. " +
                         "The board is saved and play carries on as soon as you are connected."
                 else -> "The game is paused and picks up by itself when they are back."
             },
@@ -409,13 +453,72 @@ private fun Away(controller: GameController, status: Status) {
         if (failed != null) {
             Spacer(Modifier.height(14.dp))
             MainButton("Try again", controller::retry)
+        } else if (controller.stalled && controller.mode == Mode.HOST) {
+            // A friend who had to install the game again is a new device, and is not let in as the old one.
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "If they cannot get back in, you can let whoever has your invite take their place.",
+                style = Type.Small,
+                color = Ink.Ivory.copy(alpha = 0.75f),
+            )
+            LinkButton("Let someone else join", controller::freeSeat)
         }
     }
 }
 
+/** The other player said they were leaving, or the host has gone on to another game. */
+@Composable
+private fun Left(controller: GameController, onLeave: () -> Unit) {
+    controller.revision
+    Panel {
+        Text("${friendFirst(controller)} left the game", style = Type.Heading, color = Ink.Ivory)
+        Spacer(Modifier.height(8.dp))
+        if (controller.mode == Mode.HOST) {
+            Text(
+                "The board is kept. They can come back with the same invite, or somebody else can take their place.",
+                style = Type.Body,
+                color = Ink.Ivory,
+            )
+            Spacer(Modifier.height(14.dp))
+            MainButton("Let someone else join", controller::freeSeat)
+            LinkButton("Leave game", onLeave)
+        } else {
+            Text("This game is over. To play again, join with their invite once they have created a new game.", style = Type.Body, color = Ink.Ivory)
+            Spacer(Modifier.height(14.dp))
+            MainButton("Leave game", onLeave)
+        }
+    }
+}
+
+/** The host has freed the other seat, and whoever comes with the invite takes the game over as it stands. */
+@Composable
+private fun SeatFree(controller: GameController, onShare: (String) -> Unit) {
+    controller.revision
+    val ticket = controller.ticket
+    Panel {
+        Text("Waiting for a player", style = Type.Heading, color = Ink.Ivory)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Whoever joins with your invite takes the other seat, with the board and the score as they stand.",
+            style = Type.Body,
+            color = Ink.Ivory,
+        )
+        if (controller.otherVersionCalled) {
+            Spacer(Modifier.height(8.dp))
+            Text(OTHER_VERSION, style = Type.Body, color = Ink.Marigold)
+        }
+        Spacer(Modifier.height(14.dp))
+        MainButton("Share invite", onClick = { ticket?.let(onShare) }, enabled = ticket != null)
+    }
+}
+
+private const val OTHER_VERSION = "Someone tried to join with a different version of this game. " +
+    "The two phones would not agree on where the coins come to rest, so both need the same one."
+
 private fun connectionWord(controller: GameController, status: Status): String = when {
     controller.session.connected -> "Connected"
-    status is Status.Failed -> "Not connected"
+    status is Status.Failed || controller.session.peerLeft -> "Not connected"
+    controller.seatFree -> "Waiting"
     else -> "Reconnecting"
 }
 
@@ -443,7 +546,7 @@ private fun Details(controller: GameController, status: Status) {
  * nothing to show but the way out of it.
  */
 @Composable
-private fun DifferentVersions(onClose: () -> Unit) {
+private fun DifferentVersions(version: String, newer: String?, onClose: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
         LinkButton("Leave", onClose)
         Spacer(Modifier.height(12.dp))
@@ -451,9 +554,16 @@ private fun DifferentVersions(onClose: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         Text(
             "Your friend's phone has a different version of this game, and the two would not agree " +
-                "on where the coins come to rest. Install the same version on both phones, then open the game again.",
+                "on where the coins come to rest. Both phones need the same one.",
             style = Type.Body,
             color = Ink.Marigold,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            if (newer != null) "This phone has version $version, and $newer is out. Leave this game and update from the first screen."
+            else "This phone has version $version. Settings on the first screen can look for a newer one.",
+            style = Type.Body,
+            color = Ink.Ivory,
         )
     }
 }
@@ -504,6 +614,10 @@ private fun Lobby(
                     copied = true
                 })
                 Spacer(Modifier.height(28.dp))
+                if (controller.otherVersionCalled) {
+                    Text(OTHER_VERSION, style = Type.Body, color = Ink.Marigold)
+                    Spacer(Modifier.height(16.dp))
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(Ink.Marigold))
                     Spacer(Modifier.width(10.dp))
@@ -522,11 +636,25 @@ private fun Joining(controller: GameController, status: Status, onClose: () -> U
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
         LinkButton("Cancel", onClose)
         Spacer(Modifier.height(12.dp))
-        val failed = status as? Status.Failed
-        Text(if (failed != null) "Could not join" else "Joining the game", style = Type.Heading, color = Ink.Ivory)
+        val session = controller.session
+        // An older host says the game is full only as it hangs up, which the transport reports.
+        val full = session.refused || (status as? Status.Failed)?.reason == IrohTransport.FULL
+        val failed = (status as? Status.Failed).takeIf { !full && !session.peerLeft }
+        Text(
+            when {
+                session.peerLeft -> "That game is over"
+                full || failed != null -> "Could not join"
+                else -> "Joining the game"
+            },
+            style = Type.Heading,
+            color = Ink.Ivory,
+        )
         Spacer(Modifier.height(12.dp))
         Text(
             when {
+                session.peerLeft -> "Your friend left it or has started another. Go back and join with their invite again."
+                full -> "${IrohTransport.FULL} If the seat should be yours, ask your friend to tap " +
+                    "Let someone else join on their phone, then try again."
                 failed != null -> failed.reason
                 controller.stalled ->
                     "Still trying. Make sure your friend has the game open on the invite screen " +
@@ -534,9 +662,9 @@ private fun Joining(controller: GameController, status: Status, onClose: () -> U
                 else -> "Finding your friend's phone. This usually takes a few seconds."
             },
             style = Type.Body,
-            color = if (failed != null || controller.stalled) Ink.Marigold else Ink.Quiet,
+            color = if (failed != null || full || session.peerLeft || controller.stalled) Ink.Marigold else Ink.Quiet,
         )
-        if (failed != null) {
+        if ((failed != null || full) && !session.peerLeft) {
             Spacer(Modifier.height(20.dp))
             MainButton("Try again", controller::retry)
         }

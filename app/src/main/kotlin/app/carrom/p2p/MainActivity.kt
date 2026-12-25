@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -16,6 +15,7 @@ import androidx.activity.viewModels
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import app.carrom.p2p.data.Invite
 import app.carrom.p2p.game.TestScript
 import app.carrom.p2p.ui.CarromTheme
@@ -25,6 +25,8 @@ import app.carrom.p2p.ui.HowToPlayScreen
 import app.carrom.p2p.ui.Ink
 import app.carrom.p2p.ui.JoinScreen
 import app.carrom.p2p.ui.LinkButton
+import app.carrom.p2p.ui.NameDialog
+import app.carrom.p2p.ui.SettingsScreen
 import app.carrom.p2p.ui.Type
 
 class MainActivity : ComponentActivity() {
@@ -59,11 +61,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(intent: Intent?) {
         intent ?: return
-        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val test = intent.getStringExtra("test")
-        if (debuggable && test != null) {
+        val test = if (TESTING) intent.getStringExtra("test") else null
+        if (test != null) {
             // adb shell am start -n app.carrom.p2p/.MainActivity --es test host --ei shots 10 --el seed 7
-            // test: host, join (with --es ticket), local, or resume. See scripts/two-device-test.sh.
+            // test: host, join (with --es ticket), local, resume, leave or free. See scripts/two-device-test.sh.
             val script = TestScript(
                 stopBoard = intent.getIntExtra("board", 1),
                 stopTurn = intent.getIntExtra("shots", 0),
@@ -103,16 +104,34 @@ private fun App(model: AppViewModel, onShare: (String) -> Unit, onCopy: (String)
             BackHandler { model.show(Screen.HOME) }
             HowToPlayScreen(onBack = { model.show(Screen.HOME) })
         }
-        Screen.GAME -> if (controller != null) {
-            GameScreen(controller, onLeave = model::leave, onShare = onShare, onCopy = onCopy)
+        Screen.SETTINGS -> {
+            BackHandler { model.show(Screen.HOME) }
+            SettingsScreen(model.name, model.updater, model.selfCheck, onName = model::changeName, onBack = { model.show(Screen.HOME) })
+        }
+        // Keyed, so that a panel left open in one game is not open in the next.
+        Screen.GAME -> if (controller != null) key(controller) {
+            GameScreen(
+                controller,
+                version = model.updater.version,
+                newer = model.updater.update?.release?.version,
+                onVersionsDiffer = model::versionsDiffer,
+                onLeave = model::leave,
+                onShare = onShare,
+                onCopy = onCopy,
+            )
         }
         Screen.HOME -> HomeScreen(
+            updater = model.updater,
+            selfCheck = model.selfCheck,
             onCreate = model::createGame,
             onJoin = { model.show(Screen.JOIN) },
             onLocal = model::passAndPlay,
             onHowTo = { model.show(Screen.HOW_TO_PLAY) },
+            onSettings = { model.show(Screen.SETTINGS) },
         )
     }
+
+    if (model.naming) NameDialog(model.name, model::nameTyped)
 
     if (model.waitingInvite != null) {
         AlertDialog(

@@ -9,16 +9,18 @@ other phone to phone. There is no account, no backend and nothing to host.
 
 ## Install
 
-The signed app is at `app/build/outputs/apk/release/app-release.apk` after a
-release build (see below). Copy it to a phone and open it, or with the phone
-attached:
+Get the newest `carrom-p2p-*.apk` from
+[Releases](https://github.com/ankit705yadav/carrom/releases/latest) on the
+phone and open it. Android will ask you to allow installing from that source
+the first time. It needs Android 8.0 or newer, and is a 13 MB download.
 
-```
-adb install app/build/outputs/apk/release/app-release.apk
-```
-
-Android will ask you to allow installing from that source the first time.
-It needs Android 8.0 or newer.
+After that the app keeps itself up to date. Once a day, when it is opened
+with no game on the table, it asks GitHub whether there is a newer release.
+If there is, the first screen says so, and **Update** fetches it, checks its
+size and checksum against what GitHub published, and hands it to Android,
+which asks you before installing. Only that one question is sent, with
+nothing about you or your games. **Settings** can turn the daily look off,
+or look right now.
 
 ## Starting a game with a friend
 
@@ -29,6 +31,9 @@ It needs Android 8.0 or newer.
 3. The board appears on both phones. The player who created the game is white
    and shoots first. On each new board the other player breaks.
 
+Before your first game with a friend the app asks what to call you. That
+name is shown on your friend's side of the table and goes nowhere else.
+
 If either of you switches to another app, the game waits. A short look away
 keeps the connection; after about 15 seconds the app lets go of it and
 reconnects when you come back, which takes a few seconds. The board is saved
@@ -38,8 +43,17 @@ position and the same score.
 Tap the word **Connected** during a game to see whether the phones are talking
 directly or through a relay, and whether any shot had to be repaired.
 
-Both phones need the same version of the app. If they differ, the game says
-so and does not start; see "Changing the physics" below for why.
+**Leave** ends the game for you and tells your friend, who sees that you
+left instead of waiting. The player who created the game can then tap **Let
+someone else join**, and whoever comes with the invite takes the other seat
+with the board and the score as they stand. The same button appears when a
+friend has been away for a while, for the case where they had to install the
+app again and are no longer the phone the game remembers.
+
+Both phones need to work shots out the same way. If their versions do not,
+the game says so and does not start; see "Changing the physics" below for
+why. **Settings** also says whether this particular phone gets the same
+answers as every other, by trying 500 fixed shots.
 
 ## Playing a shot
 
@@ -50,11 +64,11 @@ so and does not start; see "Changing the physics" below for why.
   the way a catapult pulls, and letting go. The striker leaves the opposite
   way. The further the drag, the harder the shot, and the finer the aim. A
   very short drag is a change of mind and shoots nothing.
-- **The dotted line** runs to the first thing the striker will touch. From
-  there a solid line shows the way the struck coin will leave, and a dashed
-  one the way the striker comes off it, or off the cushion. The outline at
-  the end of the dotted line turns red if the striker is heading into a
-  pocket, which is a foul.
+- **Or shoot from the slider:** keep the finger that placed the striker
+  down and pull it away from the board. Once it leaves the slider it aims and
+  shoots the same way.
+- **The dotted line** shows the first stretch of the striker's path, longer
+  for a harder shot.
 
 In pass and play each player has a slider on their own side of the board.
 
@@ -84,12 +98,25 @@ from 21 up.
 ```
 ./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease      # app/build/outputs/apk/release/app-release.apk
-./gradlew :app:assembleRelease -PsplitAbis   # one smaller APK per processor type
+./gradlew :app:assembleShrunk       # the release as it is shrunk, but answering the test scripts
+./gradlew :app:assembleRelease -PsplitAbis          # one smaller APK per processor type
+./gradlew :app:assembleRelease -PasVersion=0.2.9    # this code calling itself older, to try the updater
 ```
 
 Most of the download is iroh's native library, once per processor type. The
-single APK is about 56 MB and runs on every supported device; the split ones
-are about 30 MB each (`arm64-v8a` for nearly every phone).
+release is about 13 MB and runs on every phone: it carries the library for
+`arm64-v8a` and `armeabi-v7a`, compressed, and leaves out the emulator's
+`x86_64`, which only the debug and shrunk builds have. Unused code is
+shrunk away; `app/keep.pro` lists what must survive because it is found by
+name while the app runs. After changing that file, or a dependency, run the
+network test against the shrunk build before trusting a release:
+
+```
+BUILD=shrunk scripts/two-device-test.sh
+```
+
+A release on GitHub carries exactly one `.apk`. The app updates itself from
+the newest release that does, and only to a higher `versionCode`.
 
 ### Signing
 
@@ -185,29 +212,50 @@ scripts/two-device-test.sh                 # a real network game; see the top of
 - **`scripts/two-device-test.sh`** plays a game over the real network between
   two devices, or between one device and the terminal player, and checks the
   boards match after every shot, through a spell in the background, and
-  after the app is killed and restarted.
+  after the app is killed and restarted. It then checks that each side knows
+  the other's name, that a third player is turned away, that leaving is
+  heard, and that a new player can take a freed seat.
 
-Debug builds accept launch options that make the app play by itself, which is
-what the script uses:
+Debug and shrunk builds accept launch options that make the app play by
+itself, which is what the script uses:
 
 ```
 adb shell am start -n app.carrom.p2p/.MainActivity --es test host --ei shots 10 --el seed 7
 adb logcat -s CARROM_TEST
 ```
 
-Release builds ignore them.
+A release does not contain the code that answers them.
+
+`peer`, the player with no screen, speaks the same protocol from a terminal:
+`peer host` or `peer join <invite>`, with `--name`, `--key-file` to stay the
+same player between runs, and `--sim-version` to pose as another version.
+Typing `leave` or `free` makes it leave the game or free the seat as a
+player would. The top of `peer/src/main/kotlin/carrom/peer/Main.kt` has the
+rest.
 
 ## Known limits
 
 - The public relays can be slow or briefly unavailable. The game keeps
   retrying and says so on screen.
-- A game belongs to the first friend who joins it. Anyone else who opens the
-  same invite is told the game already has two players.
-- An invite stays tied to the phone that made it. If you close a game and
-  create a new one, a friend who still has the old game open will drop into
-  the new one.
-- Leaving a game does not tell the other player; their screen shows the
-  opponent as away.
+- A game belongs to the first friend who joins it with a version that can
+  play. Anyone else who opens the same invite is told the game already has
+  two players, until the host frees the seat.
+- An invite stays tied to the phone that made it, so the same invite reaches
+  whatever game that phone has open. A friend still holding a game the host
+  has since left is told it is over, and can join the new one with the same
+  invite.
+- Leaving tells the other player only if the two phones are connected at
+  that moment. Otherwise they see their opponent as away.
+- The app can only update itself from 0.3.0 on. Earlier versions have to be
+  replaced by hand, once.
 - Invite links (`carrom://join/...`) open the app where the chat app makes
   them tappable. Many do not, which is why copy and paste is the main route.
 - Two players only. No computer opponent, no matchmaking with strangers.
+
+## How it was made
+
+`PROMPT.md` is the brief this app was first built from.
+
+## Licence
+
+MIT. See `LICENSE`.

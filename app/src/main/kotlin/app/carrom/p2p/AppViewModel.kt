@@ -1,21 +1,23 @@
 package app.carrom.p2p
 
 import android.app.Application
-import android.content.pm.ApplicationInfo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import app.carrom.p2p.data.IdentityStore
 import app.carrom.p2p.data.Invite
 import app.carrom.p2p.data.MatchStore
 import app.carrom.p2p.data.Mode
 import app.carrom.p2p.data.SavedMatch
+import app.carrom.p2p.data.SelfCheck
+import app.carrom.p2p.data.Updater
 import app.carrom.p2p.game.GameController
 import app.carrom.p2p.game.TestScript
 import carrom.net.IrohTransport
 
-enum class Screen { HOME, JOIN, HOW_TO_PLAY, GAME }
+enum class Screen { HOME, JOIN, HOW_TO_PLAY, SETTINGS, GAME }
 
 /**
  * Which screen is showing and the match in progress, if any. Outlives the
@@ -25,8 +27,10 @@ enum class Screen { HOME, JOIN, HOW_TO_PLAY, GAME }
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val identity = IdentityStore(app)
     private val store = MatchStore(app)
-    private val debuggable = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     private var visible = false
+
+    val updater = Updater(app, viewModelScope)
+    val selfCheck = SelfCheck(app, viewModelScope)
 
     var screen by mutableStateOf(Screen.HOME)
         private set
@@ -38,6 +42,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var waitingInvite by mutableStateOf<String?>(null)
         private set
 
+    /** What the player calls themselves, or null if they have never been asked. */
+    var name by mutableStateOf(identity.name)
+        private set
+
+    /** The name is being asked for. */
+    var naming by mutableStateOf(false)
+        private set
+
+    /** What the player was about to do when the name was asked for. */
+    private var afterNaming: (() -> Unit)? = null
+
     init {
         store.load()?.let { begin(it.mode, it, it.invite, null) }
     }
@@ -46,14 +61,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         screen = if (target == Screen.GAME && controller == null) Screen.HOME else target
     }
 
-    fun createGame() = begin(Mode.HOST, null, null, null)
+    fun createGame() = withName { begin(Mode.HOST, null, null, null) }
 
     fun passAndPlay() = begin(Mode.LOCAL, null, null, null)
 
     /**
      * Join the game an invite points at. [text] may be the whole invite
      * message, the link, or the bare code. Returns a sentence for the player
-     * when it cannot be used, or null once the game has been started.
+     * when it cannot be used, or null when it can.
      */
     fun join(text: String): String? {
         val ticket = Invite.find(text)
@@ -61,12 +76,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (IrohTransport.hostIdOf(ticket) == identity.endpointId) {
             return "That is your own invite. Send it to the friend you want to play."
         }
-        begin(Mode.GUEST, null, ticket, null)
+        withName { begin(Mode.GUEST, null, ticket, null) }
         return null
     }
 
+    fun changeName() {
+        afterNaming = null
+        naming = true
+    }
+
+    /** Null when the player backed out. */
+    fun nameTyped(text: String?) {
+        val next = afterNaming
+        afterNaming = null
+        naming = false
+        if (text == null) return
+        identity.name = text
+        name = identity.name
+        next?.invoke()
+    }
+
+    /** A friend sees the name across the table, so it is asked for before the first game with one. */
+    private fun withName(then: () -> Unit) {
+        if (identity.name == null) {
+            afterNaming = then
+            naming = true
+        } else {
+            then()
+        }
+    }
+
+    /** Leave the game on the table for good. The other player is told. */
     fun leave() {
-        controller?.close()
+        controller?.leave()
         controller = null
         store.clear()
         screen = Screen.HOME
@@ -87,6 +129,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun onStart() {
         visible = true
         controller?.foreground()
+        // Never while there is a game to disturb, nor under the test scripts.
+        if (controller == null && !TESTING) updater.onStart()
+        selfCheck.onStart()
     }
 
     fun onStop() {
@@ -94,26 +139,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         controller?.background()
     }
 
+    /** The two phones turned out to run different versions: find out now whether there is a newer one. */
+    fun versionsDiffer() {
+        if (!TESTING) updater.look(asked = false)
+    }
+
     override fun onCleared() {
+        updater.close()
         controller?.close()
         controller = null
     }
 
-    /** Debug builds only: start a match that plays itself, for the automatic checks. */
+    /** Test builds only: start a match that plays itself, for the automatic checks. */
     fun runTest(mode: String, ticket: String?, script: TestScript) {
-        if (!debuggable) return
+        if (!TESTING) return
         when (mode) {
             "host" -> begin(Mode.HOST, null, null, script)
             "local" -> begin(Mode.LOCAL, null, null, script)
             "join" -> Invite.find(ticket)?.let { begin(Mode.GUEST, null, it, script) }
             "resume" -> store.load()?.let { begin(it.mode, it, it.invite, script) }
+            "leave" -> leave()
+            "free" -> controller?.freeSeat()
         }
     }
 
     private fun begin(mode: Mode, resumed: SavedMatch?, invite: String?, test: TestScript?) {
         controller?.close()
         if (resumed == null) store.clear()
-        val next = GameController(getApplication(), mode, store, identity.secretKey, resumed, invite, test, report = debuggable)
+        val next = GameController(
+            getApplication(), mode, store, identity.secretKey, resumed, invite,
+            name = identity.name ?: if (TESTING && test != null) "Tester" else "",
+            test = test,
+            report = TESTING,
+        )
         controller = next
         screen = Screen.GAME
         if (visible) next.foreground()

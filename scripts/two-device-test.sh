@@ -17,6 +17,10 @@
 #      connection open (AWAY seconds, default 22): both sides reconnect and agree
 #   5. each device's app is killed and started again: it comes back to the same board
 #   6. MORE further shots (default 4) still match
+#   7. each side knows the other's name
+#   8. a third player with the same invite is told the game is full
+#   9. the joiner leaves, and the host is told
+#  10. the host frees the seat, and another player takes the game over as it stands
 #
 # PEER_FLAGS is handed to the player on this computer. `PEER_FLAGS=--realtime`
 # makes it behave like a phone: it aims for a second before each shot and lets
@@ -24,12 +28,15 @@
 #
 # Devices are listed by `adb devices`. The debug build is installed on them
 # and its saved game is cleared. Set SKIP_BUILD=1 to use what is already built.
+# BUILD=shrunk tests the app as a release is built: shrunk and optimised, but
+# still listening to this script. That one runs on the emulator too.
 
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ADB=${ADB:-$(command -v adb || echo "$HOME/Android/Sdk/platform-tools/adb")}
-APK="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+BUILD=${BUILD:-debug}
+APK="$ROOT/app/build/outputs/apk/$BUILD/app-$BUILD.apk"
 PEER="$ROOT/peer/build/install/peer/bin/peer"
 PKG=app.carrom.p2p
 SHOTS=${SHOTS:-10}
@@ -45,6 +52,7 @@ die()  { say "error: $*"; cleanup; exit 2; }
 
 cleanup() {
     [ -n "${PEER_PID:-}" ] && kill "$PEER_PID" 2>/dev/null
+    [ -n "${THIRD_PID:-}" ] && kill "$THIRD_PID" 2>/dev/null
     exec 9>&- 2>/dev/null
     rm -rf "$WORK"
 }
@@ -117,16 +125,19 @@ compare_boards() {
 
 if [ -z "${SKIP_BUILD:-}" ]; then
     say "Building"
-    (cd "$ROOT" && ./gradlew -q :app:assembleDebug :peer:installDist) || die "build failed"
+    (cd "$ROOT" && ./gradlew -q ":app:assemble$(printf '%s' "$BUILD" | sed 's/./\U&/')" :peer:installDist) || die "build failed"
 fi
-[ -f "$APK" ] || die "no debug app at $APK"
+[ -f "$APK" ] || die "no $BUILD app at $APK"
 [ -x "$PEER" ] || die "no command-line player at $PEER"
 
 for side in "$HOST_SIDE" "$JOIN_SIDE"; do
     is_dev "$side" || continue
     s=$(serial "$side")
     "$ADB" -s "$s" get-state >/dev/null 2>&1 || die "device $s is not attached"
-    "$ADB" -s "$s" install -r "$APK" >/dev/null || die "could not install on $s"
+    # A build signed with another key cannot be installed over the one that is there.
+    "$ADB" -s "$s" install -r "$APK" >/dev/null 2>&1 ||
+        { "$ADB" -s "$s" uninstall "$PKG" >/dev/null 2>&1; "$ADB" -s "$s" install "$APK" >/dev/null; } ||
+        die "could not install on $s"
     "$ADB" -s "$s" shell pm clear "$PKG" >/dev/null
     "$ADB" -s "$s" logcat -c
     say "Installed on $s ($("$ADB" -s "$s" shell getprop ro.product.cpu.abi | tr -d '\r'), Android $("$ADB" -s "$s" shell getprop ro.build.version.release | tr -d '\r'))"
@@ -142,7 +153,7 @@ say "1. Invite"
 if is_dev "$HOST_SIDE"; then
     start_app "$(serial "$HOST_SIDE")" --es test host --ei shots "$SHOTS" --el seed 11
 else
-    "$PEER" host --shots "$SHOTS" --seed 11 --stay ${PEER_FLAGS:-} < "$WORK/peer.in" > "$WORK/peer.log" 2>&1 &
+    "$PEER" host --shots "$SHOTS" --seed 11 --stay --name Computer ${PEER_FLAGS:-} < "$WORK/peer.in" > "$WORK/peer.log" 2>&1 &
     PEER_PID=$!
 fi
 wait_for "$HOST_SIDE" '^ticket=' 60 || die "$(name "$HOST_SIDE") never produced an invite (is it online?)"
@@ -152,7 +163,7 @@ pass "$(name "$HOST_SIDE") made an invite (${#TICKET} characters)"
 if is_dev "$JOIN_SIDE"; then
     start_app "$(serial "$JOIN_SIDE")" --es test join --es ticket "$TICKET" --ei shots "$SHOTS" --el seed 22
 else
-    "$PEER" join "$TICKET" --shots "$SHOTS" --seed 22 --stay ${PEER_FLAGS:-} < "$WORK/peer.in" > "$WORK/peer.log" 2>&1 &
+    "$PEER" join "$TICKET" --shots "$SHOTS" --seed 22 --stay --name Computer ${PEER_FLAGS:-} < "$WORK/peer.in" > "$WORK/peer.log" 2>&1 &
     PEER_PID=$!
 fi
 if wait_for "$JOIN_SIDE" '^synced ' 90 && wait_for "$HOST_SIDE" '^synced ' 30; then
@@ -243,6 +254,64 @@ else
     fail "play stopped early: host at '$(latest "$HOST_SIDE")', joiner at '$(latest "$JOIN_SIDE")'"
 fi
 say "        host path: $(path_of "$HOST_SIDE"), joiner path: $(path_of "$JOIN_SIDE")"
+
+# ------------------------------------------------- 7. names, 8. a third player
+
+peer_word() { lines "$1" | grep '^peer ' | tail -1 | tr ' ' '\n' | sed -n "s/^$2=//p"; }
+
+say "7. Names"
+for side in "$HOST_SIDE" "$JOIN_SIDE"; do
+    other=$JOIN_SIDE; [ "$side" = "$JOIN_SIDE" ] && other=$HOST_SIDE
+    want=Tester; is_dev "$other" || want=Computer
+    got=$(peer_word "$side" name)
+    if [ "$got" = "$want" ]; then pass "$(name "$side") knows the other player as $got"; else fail "$(name "$side") has the other player as '$got', not $want"; fi
+done
+
+third_lines() { sed -n 's/^CARROM_TEST //p' "$WORK/third.log" 2>/dev/null; }
+third_waits() {
+    local end=$((SECONDS + $2))
+    while [ $SECONDS -lt $end ]; do third_lines | grep -Eq "$1" && return 0; sleep 1; done
+    return 1
+}
+
+say "8. A third player with the same invite"
+"$PEER" join "$TICKET" --shots 0 --stay --name Third > "$WORK/third.log" 2>&1 &
+THIRD_PID=$!
+if third_waits '^peer .*refused=true' 60; then
+    pass "was told the game is full"
+else
+    fail "was not turned away: $(third_lines | grep -E '^(peer|status|synced)' | tail -3 | tr '\n' ' ')"
+fi
+kill "$THIRD_PID" 2>/dev/null; THIRD_PID=
+if lines "$HOST_SIDE" | grep '^status=' | tail -1 | grep -q Connected && [ "$(peer_word "$HOST_SIDE" name)" != Third ]; then
+    pass "the game went on undisturbed"
+else
+    fail "the third player disturbed the game: $(lines "$HOST_SIDE" | grep -E '^(peer|status)' | tail -2 | tr '\n' ' ')"
+fi
+
+# ----------------------------------------- 9. leaving, 10. somebody else joins
+
+say "9. The joiner leaves"
+if is_dev "$JOIN_SIDE"; then start_app "$(serial "$JOIN_SIDE")" --es test leave; else echo leave >&9; fi
+if wait_for "$HOST_SIDE" '^peer left=true' 30; then
+    pass "$(name "$HOST_SIDE") was told"
+else
+    fail "$(name "$HOST_SIDE") was not told: $(lines "$HOST_SIDE" | grep '^peer ' | tail -1)"
+fi
+
+say "10. Somebody else takes the seat"
+BEFORE=$(lines "$HOST_SIDE" | grep '^state ' | tail -1 | sed 's/.*hash=\(-\{0,1\}[0-9]*\).*/\1/')
+if is_dev "$HOST_SIDE"; then start_app "$(serial "$HOST_SIDE")" --es test free; else echo free >&9; fi
+wait_for "$HOST_SIDE" '^peer .*seat=false' 15 || fail "$(name "$HOST_SIDE") did not free the seat"
+"$PEER" join "$TICKET" --shots 0 --stay --name Fourth > "$WORK/third.log" 2>&1 &
+THIRD_PID=$!
+if third_waits '^synced ' 90; then
+    took=$(third_lines | grep '^synced ' | tail -1 | sed 's/.*hash=//')
+    if [ "$took" = "$BEFORE" ]; then pass "the new player holds the board as it stood"; else fail "the new player holds another board ($took, not $BEFORE)"; fi
+    if wait_for "$HOST_SIDE" '^peer .*seat=true name=Fourth' 15; then pass "and has the seat"; else fail "the host did not seat them: $(lines "$HOST_SIDE" | grep '^peer ' | tail -1)"; fi
+else
+    fail "nobody could take the seat: $(third_lines | grep -E '^(peer|status)' | tail -3 | tr '\n' ' ')"
+fi
 
 say
 if [ $FAILED -eq 0 ]; then say "PASS"; else say "FAIL"; fi

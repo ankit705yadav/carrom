@@ -20,13 +20,16 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
 import app.carrom.p2p.ui.Ink
 import carrom.core.sim.BASELINE_HALF_LENGTH
+import carrom.core.sim.HALF_BOARD
 import kotlin.math.abs
 
 /**
  * Where the striker sits on its line, as something to take hold of. It is the
  * baseline lifted off the board and laid out wider: the same pair of rails
  * closed by a red dot at each end, with the striker itself as the thumb.
- * Drag the thumb, or touch the rails anywhere to bring it there.
+ * Drag the thumb, or touch the rails anywhere to bring it there. Keep the
+ * finger down and pull it away from the slider to aim and shoot from here
+ * too, the same way as on the board.
  *
  * Left and right are the screen's, so it reads the same when the board is
  * turned for the player holding black. With [far] it is the slider on the far
@@ -74,12 +77,55 @@ fun StrikerSlider(controller: GameController, far: Boolean = false, compact: Boo
                     val hold = if (abs(down.position.x - thumbAt) <= thumb * 1.5f) thumbAt - down.position.x else 0f
                     down.consume()
                     controller.moveStriker(boardX(down.position.x + hold))
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        controller.moveStriker(boardX(change.position.x + hold))
-                        change.consume()
+
+                    // Sideways the finger places the striker. Once it leaves the
+                    // slider up or down it is pulling back for a shot instead,
+                    // from the spot where it left.
+                    val leave = PULL_START_DP.dp.toPx()
+                    val perCm = (size.width + 2f * OUTSIDE_DP.dp.toPx()) / BOARD_SPAN_CM
+                    val skid = SKID_DP.dp.toPx()
+                    var trail: Trail? = null
+                    var fromX = 0f
+                    var released = false
+                    var liftedAt = 0L
+                    fun pullTo(px: Float, py: Float) = controller.pull(
+                        turn * (px - fromX) / perCm,
+                        -turn * (py - down.position.y) / perCm,
+                    )
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                released = !change.isConsumed
+                                liftedAt = change.uptimeMillis
+                                break
+                            }
+                            val at = change.position
+                            if (trail == null && abs(at.y - down.position.y) > leave) {
+                                trail = Trail()
+                                fromX = at.x
+                            }
+                            val pulling = trail
+                            if (pulling == null) {
+                                controller.moveStriker(boardX(at.x + hold))
+                            } else {
+                                pulling.add(change.uptimeMillis, at.x, at.y)
+                                pullTo(at.x, at.y)
+                            }
+                            change.consume()
+                        }
+                    } finally {
+                        val pulled = trail
+                        if (pulled != null) {
+                            if (released) {
+                                val from = pulled.settled(liftedAt, skid)
+                                if (from >= 0) pullTo(pulled.x[from], pulled.y[from])
+                                controller.release()
+                            } else {
+                                controller.cancelPull()
+                            }
+                        }
                     }
                 }
             },
@@ -123,6 +169,15 @@ private fun fractionOf(strikerX: Double, sign: Double): Float =
 private const val HEIGHT_DP = 48
 private const val COMPACT_HEIGHT_DP = 40
 private const val THUMB_DP = 30
+
+/** How far up or down the finger must leave its starting height before it is pulling back, not sliding. */
+private const val PULL_START_DP = 22
+
+/** The padding the game screen puts either side of the slider, which the board above it does not have. */
+private const val OUTSIDE_DP = 14
+
+/** The board with its frame, edge to edge, which is as wide as the slider and its padding. */
+private const val BOARD_SPAN_CM = 2.0 * (HALF_BOARD + FRAME_CM)
 
 /** Room left beyond the thumb at each end of its travel. */
 private const val EDGE_DP = 6

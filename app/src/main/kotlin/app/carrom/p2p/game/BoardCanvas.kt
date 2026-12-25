@@ -334,14 +334,14 @@ private fun DrawScope.drawGuide(l: BoardLayout, state: GameState, sx: Double, sy
     val power = (speed / MAX_SHOT_SPEED).toFloat().coerceIn(0f, 1f)
     val touch = preview
     Preview.of(state.x, state.y, state.pocketed, sx, sy, dx, dy, touch)
-    val reach = touch.distance
+    // Only the first stretch of the striker's path is shown, longer for a harder
+    // shot, and never past the first thing it would touch.
+    val reach = minOf(touch.distance, STRIKER_RADIUS + GUIDE_CM + GUIDE_POWER_CM * power)
     val colour = if (strong) Ink.Plum else Ink.Line
     val alpha = if (strong) 0.9f else 0.55f
 
     val start = l.at(sx + dx * STRIKER_RADIUS, sy + dy * STRIKER_RADIUS)
-    val ex = sx + dx * reach
-    val ey = sy + dy * reach
-    val end = l.at(ex, ey)
+    val end = l.at(sx + dx * reach, sy + dy * reach)
     val gap = l.px(1.9 - 0.9 * power)
     drawLine(
         color = colour.copy(alpha = alpha),
@@ -351,33 +351,6 @@ private fun DrawScope.drawGuide(l: BoardLayout, state: GameState, sx: Double, sy
         cap = StrokeCap.Round,
         pathEffect = PathEffect.dashPathEffect(floatArrayOf(l.px(0.02), gap)),
     )
-    // Where the striker will be at the touch. In a pocket, that is a foul.
-    val ghost = if (touch.kind == Preview.POCKET) Ink.Lac else colour
-    drawCircle(ghost.copy(alpha = alpha * 0.8f), l.px(STRIKER_RADIUS), end, style = Stroke(l.px(0.18)))
-
-    if (touch.kind == Preview.COIN) {
-        val cx = state.x[touch.coin]
-        val cy = state.y[touch.coin]
-        val run = 3.0 + 8.0 * (touch.coinSpeed / FULL_HIT).coerceIn(0.0, 1.0)
-        drawLine(
-            color = colour.copy(alpha = alpha),
-            start = l.at(cx + touch.coinDirX * COIN_RADIUS, cy + touch.coinDirY * COIN_RADIUS),
-            end = l.at(cx + touch.coinDirX * (COIN_RADIUS + run), cy + touch.coinDirY * (COIN_RADIUS + run)),
-            strokeWidth = l.px(0.3),
-            cap = StrokeCap.Round,
-        )
-    }
-    if (touch.kind != Preview.POCKET && touch.strikerSpeed > 0.02) {
-        val run = 2.0 + 6.0 * touch.strikerSpeed.coerceIn(0.0, 1.0)
-        drawLine(
-            color = colour.copy(alpha = alpha * 0.7f),
-            start = l.at(ex + touch.strikerDirX * STRIKER_RADIUS, ey + touch.strikerDirY * STRIKER_RADIUS),
-            end = l.at(ex + touch.strikerDirX * (STRIKER_RADIUS + run), ey + touch.strikerDirY * (STRIKER_RADIUS + run)),
-            strokeWidth = l.px(0.22),
-            cap = StrokeCap.Round,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(l.px(0.7), l.px(0.7))),
-        )
-    }
 
     if (strong) {
         val ring = l.px(STRIKER_RADIUS * 1.5)
@@ -397,8 +370,9 @@ private fun DrawScope.drawGuide(l: BoardLayout, state: GameState, sx: Double, sy
 /** Reused for every frame of aiming. Drawing happens on one thread. */
 private val preview = Preview()
 
-/** The speed a coin leaves with when the striker hits it dead centre, as a share of the striker's. */
-private const val FULL_HIT = (1.0 + COIN_RESTITUTION) * STRIKER_MASS / (STRIKER_MASS + COIN_MASS)
+/** How much of the striker's path the aim line shows on the softest shot, and how much more at full power. */
+private const val GUIDE_CM = 7.0
+private const val GUIDE_POWER_CM = 9.0
 
 /** How long the drawn pull grows to at full power, in board centimetres. */
 private const val PULL_TAIL_CM = 8.0

@@ -7,17 +7,17 @@ import computer.iroh.Endpoint
 import computer.iroh.EndpointAddr
 import computer.iroh.EndpointOptions
 import computer.iroh.EndpointTicket
+import computer.iroh.Incoming
 import computer.iroh.SecretKey
 import computer.iroh.presetN0
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,11 +25,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executor
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * [Transport] over iroh: a direct, encrypted QUIC connection between two
@@ -37,15 +36,17 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * The host binds an endpoint and waits; its [ticket] is the invite. The joiner
  * dials the ticket and redials with backoff whenever the connection drops.
- * Messages travel on one two-way stream as a 4-byte big-endian length followed
- * by the payload. A zero length is a greeting that carries no message.
+ *
+ * The host has one seat to give. Until it is given, with [giveSeat], whoever
+ * calls last is the one on the line. Once it is, only that device is let in
+ * and anyone else is told the game is full.
  *
  * Runs on the JVM and on Android alike. On Android the app must call
  * `IrohAndroid.installAndroidContext` before the first [connect].
  */
 class IrohTransport(
     private val config: Config,
-    /** Where listener callbacks run, for example the main thread. */
+    /** Where listener callbacks run, for example the main thread. Everything but [close] is called from there too. */
     private val callbacks: Executor,
     private val log: (String) -> Unit = {},
 ) : Transport {
@@ -58,20 +59,25 @@ class IrohTransport(
         val role: Role,
         /** The host's ticket. Required when joining. */
         val invite: String? = null,
-        /** Host only: the one endpoint ID allowed in, once a joiner is known. */
-        val allowedPeer: String? = null,
+        /** Host only: the endpoint ID that holds the other seat, when a game is taken up again. */
+        val seat: String? = null,
+        /** Host only: the message for a caller who finds the seat taken. */
+        val seatTaken: ByteArray? = null,
     )
 
     sealed interface Status {
         /** Not running: before [connect], while paused, or after [close]. */
         data object Idle : Status
         data object Starting : Status
-        /** Host is reachable and nobody has joined yet. */
+
+        /** Host is reachable and nobody is on the line. */
         data object WaitingForPeer : Status
         data class Dialing(val attempt: Int) : Status
-        /** [path] says whether traffic is direct or relayed, for a debug overlay. */
+
+        /** [path] says whether traffic is direct or relayed, for the connection details. */
         data class Connected(val peerId: String, val path: String) : Status
-        /** Will not recover by retrying, for example the room is full. */
+
+        /** Will not recover by retrying, for example the game is full. */
         data class Failed(val reason: String) : Status
     }
 
@@ -79,25 +85,34 @@ class IrohTransport(
     val status: StateFlow<Status> = _status
 
     private val _ticket = MutableStateFlow<String?>(null)
+
     /** Host only: the invite to share, available once the endpoint is online. */
     val ticket: StateFlow<String?> = _ticket
 
-    private val _peerId = MutableStateFlow(config.allowedPeer)
-    /** The endpoint ID of the other player, once one has connected. */
-    val peerId: StateFlow<String?> = _peerId
+    private val _seat = MutableStateFlow(config.seat)
+
+    /** Host only: the endpoint ID of the player who holds the other seat, or null while it is free. */
+    val seat: StateFlow<String?> = _seat
 
     override var listener: Transport.Listener? = null
 
-    @Volatile
-    private var outbox: Channel<ByteArray>? = null
+    /** A line and who is at the other end of it. */
+    private class Open(val line: Line, val peer: String, var job: Job? = null)
 
-    override val isConnected: Boolean get() = outbox != null
+    /** The line in use, as the network side knows it. */
+    @Volatile
+    private var open: Open? = null
+
+    /** The line the listener has been told about. Only touched where callbacks run. */
+    private var told: Open? = null
+
+    override val isConnected: Boolean get() = told != null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // One run at a time: a new run waits until the previous endpoint has shut
-    // down, so two endpoints never share the same key.
-    private val runLock = Mutex()
+    // One run at a time for this key, in the whole process: a new run waits
+    // until the endpoint before it has shut down.
+    private val runLock = lockFor(config.secretKey)
     private val controlLock = Any()
     private var runJob: Job? = null
 
@@ -107,9 +122,14 @@ class IrohTransport(
     @Volatile
     private var closed = false
 
+    /** Joiner: tries in a row that came to nothing. */
+    @Volatile
+    private var attempt = 0
+
     override fun connect() {
         synchronized(controlLock) {
             if (closed || runJob?.isActive == true) return
+            attempt = 0
             runJob = scope.launch { run() }
         }
     }
@@ -121,6 +141,7 @@ class IrohTransport(
      */
     fun pause() {
         synchronized(controlLock) {
+            if (closed) return
             runJob?.cancel()
             runJob = null
         }
@@ -139,18 +160,42 @@ class IrohTransport(
     }
 
     override fun send(frame: ByteArray) {
-        outbox?.trySend(frame)
+        told?.line?.send(frame)
     }
 
+    override fun hangUp() {
+        told?.line?.finish()
+    }
+
+    /** Host only: the device on the line now is the other player, and only it is let in from here on. */
+    fun giveSeat() {
+        val peer = told?.peer ?: return
+        if (_seat.value != peer) log("the seat goes to $peer")
+        _seat.value = peer
+    }
+
+    /** Host only: let somebody else take the other seat. Whoever is on the line is hung up on. */
+    fun freeSeat() {
+        _seat.value = null
+        told?.line?.finish()
+    }
+
+    /** Stop for good. What is already queued is sent first, so a goodbye arrives. */
     override fun close() {
-        synchronized(controlLock) {
+        val running = synchronized(controlLock) {
+            if (closed) return
             closed = true
-            runJob?.cancel()
-            runJob = null
+            runJob.also { runJob = null }
         }
-        // Let the run finish shutting the endpoint down, then drop the scope.
         scope.launch {
-            runLock.withLock { }
+            withTimeoutOrNull(LINGER_MS * 2) {
+                open?.line?.let {
+                    it.finish()
+                    it.over.await()
+                }
+            }
+            running?.cancel()
+            running?.join()
             scope.cancel()
         }
     }
@@ -159,11 +204,16 @@ class IrohTransport(
         var ep: Endpoint? = null
         try {
             _status.value = Status.Starting
-            ep = bind()
-            endpoint = ep
-            when (config.role) {
-                Role.HOST -> host(ep)
-                Role.JOIN -> join(ep)
+            while (true) {
+                ep = bind()
+                endpoint = ep
+                val again = when (config.role) {
+                    Role.HOST -> host(ep)
+                    Role.JOIN -> join(ep)
+                }
+                if (!again) break
+                endpoint = null
+                shutDown(ep)
             }
         } catch (c: CancellationException) {
             throw c
@@ -172,45 +222,29 @@ class IrohTransport(
             _status.value = Status.Failed(describe(t))
         } finally {
             endpoint = null
-            withContext(NonCancellable) {
-                val closing = ep
-                if (closing != null) {
-                    withTimeoutOrNull(SHUTDOWN_TIMEOUT_MS) {
-                        try {
-                            closing.shutdown()
-                        } catch (_: Throwable) {
-                            // Already closed.
-                        }
-                    }
-                }
-            }
+            shutDown(ep)
             if (_status.value !is Status.Failed) _status.value = Status.Idle
         }
     }
 
     /** Bind, retrying while the device is offline. */
     private suspend fun bind(): Endpoint {
-        var attempt = 0
+        var tries = 0
         while (true) {
             try {
-                return Endpoint.bind(
-                    EndpointOptions(
-                        preset = presetN0(),
-                        secretKey = config.secretKey,
-                        alpns = listOf(ALPN),
-                    ),
-                )
+                return Endpoint.bind(EndpointOptions(preset = presetN0(), secretKey = config.secretKey, alpns = listOf(ALPN)))
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
-                attempt++
-                log("bind failed (attempt $attempt): ${describe(t)}")
-                delay(backoffMs(attempt))
+                tries++
+                log("bind failed (attempt $tries): ${describe(t)}")
+                delay(backoffMs(tries))
             }
         }
     }
 
-    private suspend fun host(ep: Endpoint) = coroutineScope {
+    /** Answer callers until cancelled. True asks to go on with a fresh endpoint. */
+    private suspend fun host(ep: Endpoint): Boolean = coroutineScope {
         // The ticket is only dialable from elsewhere once the endpoint has a
         // home relay. Do not wait forever: on a network with no relay access a
         // peer on the same network can still connect by direct address.
@@ -220,55 +254,93 @@ class IrohTransport(
         _ticket.value = inviteFor(ep)
         _status.value = Status.WaitingForPeer
 
-        var session: Job? = null
+        val seating = Mutex()
+        val knocking = Semaphore(MAX_KNOCKING)
         while (isActive) {
             val incoming = ep.acceptNext() ?: break
-            val accepted = try {
-                val conn = incoming.accept().connect()
-                val peer = conn.remoteId().toString()
-                val allowed = _peerId.value
-                if (allowed != null && allowed != peer) {
-                    log("refusing $peer: room is taken by $allowed")
-                    conn.close(CLOSE_ROOM_FULL, ROOM_FULL.toByteArray())
-                    null
-                } else {
-                    // Resolves once the joiner has written its greeting.
-                    val stream = withTimeoutOrNull(STREAM_TIMEOUT_MS) { conn.acceptBi() }
-                    if (stream == null) {
-                        conn.close(CLOSE_NORMAL, "no stream".toByteArray())
-                        null
-                    } else {
-                        Triple(conn, stream, peer)
-                    }
-                }
-            } catch (c: CancellationException) {
-                throw c
-            } catch (t: Throwable) {
-                log("accept failed: ${describe(t)}")
-                null
-            } ?: continue
-
-            // The same player reconnecting replaces their old session.
-            session?.cancelAndJoin()
-            _peerId.value = accepted.third
-            session = launch {
+            knocking.acquire()
+            // On its own, so that one slow caller does not hold up a friend coming back.
+            launch {
                 try {
-                    runSession(accepted.first, accepted.second, accepted.third)
+                    admit(incoming, seating, this@coroutineScope)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    // "authentication failed" is usually not a player at all: relay
+                    // servers measure the network, and their late packets land here.
+                    log("a caller came to nothing, often only a relay's late probe: ${describe(t)}")
+                } finally {
+                    knocking.release()
+                }
+            }
+        }
+        // The endpoint stopped answering without being told to.
+        delay(REBIND_PAUSE_MS)
+        true
+    }
+
+    private suspend fun admit(incoming: Incoming, seating: Mutex, lines: CoroutineScope) {
+        val conn = withTimeoutOrNull(STREAM_TIMEOUT_MS) { incoming.accept().connect() } ?: return
+        val peer = conn.remoteId().toString()
+        // Resolves once the joiner has written its greeting.
+        val stream = withTimeoutOrNull(STREAM_TIMEOUT_MS) { conn.acceptBi() }
+        if (stream == null) {
+            conn.close(CLOSE_NORMAL, "no stream".toByteArray())
+            return
+        }
+        val seated = !isTaken(peer) && seating.withLock {
+            // The same player reconnecting, or a new caller while the seat is
+            // free, replaces the line there was. That one is over, and
+            // reported so, before the new one is.
+            open?.job?.cancelAndJoin()
+            // The seat may have been given while this caller waited its turn.
+            if (isTaken(peer)) return@withLock false
+            val next = Open(Line(conn, stream, log), peer)
+            next.job = lines.launch(start = CoroutineStart.LAZY) {
+                try {
+                    talk(next)
                 } finally {
                     if (isActive) _status.value = Status.WaitingForPeer
                 }
             }
+            open = next
+            next.job?.start()
+            true
+        }
+        if (!seated) turnAway(conn, stream, peer)
+    }
+
+    private fun isTaken(caller: String): Boolean = _seat.value.let { it != null && it != caller }
+
+    /**
+     * Tell a caller the seat is taken. They hear it as a message, and again in
+     * the reason the connection closes with, which is all an older version of
+     * the app looks at.
+     */
+    private suspend fun turnAway(conn: Connection, stream: BiStream, peer: String) {
+        log("turning $peer away: the seat is taken")
+        try {
+            config.seatTaken?.let { stream.send().writeAll(lengthPrefixed(it)) }
+            delay(LINGER_MS)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            // They have gone already.
+        } finally {
+            try {
+                conn.close(CLOSE_ROOM_FULL, ROOM_FULL.toByteArray())
+            } catch (_: Throwable) {
+                // Already closed.
+            }
         }
     }
 
-    private suspend fun join(ep: Endpoint) {
+    /** Dial until cancelled. True asks to go on with a fresh endpoint. */
+    private suspend fun join(ep: Endpoint): Boolean {
         val invite = requireNotNull(config.invite) { "joining needs an invite" }
         val ticketAddr = EndpointTicket.fromString(invite).endpointAddr()
         val hostId = ticketAddr.id()
-        _peerId.value = hostId.toString()
-
-        var attempt = 0
-        while (true) {
+        while (!closed) {
             _status.value = Status.Dialing(attempt)
             // The relay named in a ticket goes stale if the host moves to a
             // different one, so every fourth try looks the host up by ID alone.
@@ -277,46 +349,73 @@ class IrohTransport(
             // the sooner the next one finds the host back.
             val lookup = attempt % 4 == 3
             val addr = if (lookup) EndpointAddr(hostId, null, emptyList()) else ticketAddr
-            val conn = try {
-                withTimeoutOrNull(if (lookup) LOOKUP_TIMEOUT_MS else DIAL_TIMEOUT_MS) { ep.connect(addr, ALPN) }
+            var line: Line? = null
+            var ending: String? = null
+            val lasted = try {
+                val conn = withTimeoutOrNull(if (lookup) LOOKUP_TIMEOUT_MS else DIAL_TIMEOUT_MS) { ep.connect(addr, ALPN) }
+                if (conn == null) {
+                    log("no answer (attempt $attempt${if (lookup) ", by lookup" else ""})")
+                    0L
+                } else {
+                    val stream = conn.openBi()
+                    line = Line(conn, stream, log)
+                    // A stream only exists for the other side once it carries data.
+                    stream.send().writeAll(GREETING)
+                    val since = System.nanoTime()
+                    val next = Open(line, hostId.toString())
+                    open = next
+                    ending = talk(next)
+                    (System.nanoTime() - since) / 1_000_000
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
-                log("dial failed (attempt $attempt): ${describe(t)}")
-                null
+                ending = describe(t)
+                log("dial failed (attempt $attempt): $ending")
+                0L
             }
-            if (conn == null) {
-                attempt++
-                delay(backoffMs(attempt))
-                continue
+            if (turnedAway(line, ending)) return false
+            // A line that lasted is a fresh start; one that died at once is another failed try.
+            attempt = if (lasted > STABLE_MS) 0 else attempt + 1
+            if (!closed) delay(backoffMs(attempt))
+            // A run of failures may be this end's doing: an endpoint can hold on
+            // to a way to the host that no longer works. A new one starts clean.
+            if (attempt > 0 && attempt % TRIES_PER_ENDPOINT == 0) {
+                log("starting over after $attempt tries")
+                return true
             }
+        }
+        return false
+    }
 
-            val stream = try {
-                val bi = conn.openBi()
-                // A stream only exists for the other side once it carries data.
-                bi.send().writeAll(GREETING)
-                bi
-            } catch (c: CancellationException) {
-                throw c
-            } catch (t: Throwable) {
-                log("could not open stream: ${describe(t)}")
-                null
-            }
-            if (stream == null) {
-                if (refusedAsFull(conn)) return
-                attempt++
-                delay(backoffMs(attempt))
-                continue
-            }
+    /**
+     * True if the host closed the connection saying the seat is taken. The
+     * reason shows up either on the connection or in the error the interrupted
+     * read fails with, depending on which is noticed first.
+     */
+    private fun turnedAway(line: Line?, ending: String?): Boolean {
+        val refused = line?.closeReason()?.contains(ROOM_FULL) == true || ending?.contains(ROOM_FULL) == true
+        if (refused) _status.value = Status.Failed(FULL)
+        return refused
+    }
 
-            val startedAt = System.nanoTime()
-            val ending = runSession(conn, stream, hostId.toString())
-            if (refusedAsFull(conn, ending)) return
-            // A session that lasted is a fresh start; one that died at once is
-            // another failed attempt.
-            val lastedMs = (System.nanoTime() - startedAt) / 1_000_000
-            attempt = if (lastedMs > STABLE_SESSION_MS) 0 else attempt + 1
-            delay(backoffMs(attempt))
+    /** Pump messages both ways until the line ends. Returns how it ended. */
+    private suspend fun talk(next: Open): String? {
+        post {
+            told = next
+            listener?.onConnected()
+        }
+        try {
+            return next.line.run(
+                onPath = { _status.value = Status.Connected(next.peer, it) },
+                onMessage = { body -> post { listener?.onMessage(body) } },
+            )
+        } finally {
+            if (open === next) open = null
+            post {
+                if (told === next) told = null
+                listener?.onDisconnected()
+            }
         }
     }
 
@@ -333,94 +432,6 @@ class IrohTransport(
         return EndpointTicket.fromAddr(shared).toString()
     }
 
-    /**
-     * True if the host turned this device away because someone else already
-     * holds the other seat. The host says so in its closing message, which
-     * shows up either as the connection's close reason or in the error the
-     * interrupted read fails with, depending on which is noticed first.
-     */
-    private fun refusedAsFull(conn: Connection, ending: String? = null): Boolean {
-        val reason = runCatching { conn.closeReason() }.getOrNull()
-        val refused = reason?.contains(ROOM_FULL) == true || ending?.contains(ROOM_FULL) == true
-        if (!refused) return false
-        _status.value = Status.Failed("That game already has two players.")
-        return true
-    }
-
-    /** Pump messages both ways until the connection ends. Returns how it ended, for the log and for [refusedAsFull]. */
-    private suspend fun runSession(conn: Connection, stream: BiStream, peer: String): String? {
-        var ending: String? = null
-        val out = Channel<ByteArray>(Channel.UNLIMITED)
-        val send = stream.send()
-        val recv = stream.recv()
-        try {
-            coroutineScope {
-                outbox = out
-                _status.value = Status.Connected(peer, describePaths(conn))
-                post { listener?.onConnected() }
-
-                val writer = launch {
-                    for (frame in out) send.writeAll(lengthPrefixed(frame))
-                }
-                // QUIC alone takes half a minute to give up on a peer that has
-                // vanished (flat battery, tunnel, killed app). An empty frame
-                // every couple of seconds lets each side notice within a few.
-                val lastHeard = AtomicLong(System.nanoTime())
-                val heartbeat = launch {
-                    while (isActive) {
-                        delay(HEARTBEAT_MS)
-                        out.trySend(EMPTY)
-                    }
-                }
-                val monitor = launch {
-                    while (isActive) {
-                        delay(PATH_POLL_MS)
-                        _status.value = Status.Connected(peer, describePaths(conn))
-                        if (System.nanoTime() - lastHeard.get() > SILENCE_MS * 1_000_000L) {
-                            log("nothing heard for ${SILENCE_MS}ms, dropping the connection")
-                            // Closing makes the read below fail, which ends the session.
-                            try {
-                                conn.close(CLOSE_NORMAL, "silent".toByteArray())
-                            } catch (_: Throwable) {
-                                // Already closed.
-                            }
-                            break
-                        }
-                    }
-                }
-                try {
-                    while (isActive) {
-                        val length = readInt(recv.readExact(4u))
-                        lastHeard.set(System.nanoTime())
-                        if (length == 0) continue
-                        if (length < 0 || length > MAX_FRAME) error("bad frame length $length")
-                        val body = recv.readExact(length.toUInt())
-                        post { listener?.onMessage(body) }
-                    }
-                } finally {
-                    writer.cancel()
-                    heartbeat.cancel()
-                    monitor.cancel()
-                }
-            }
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            ending = describe(t)
-            log("session ended: $ending")
-        } finally {
-            outbox = null
-            out.close()
-            try {
-                conn.close(CLOSE_NORMAL, "bye".toByteArray())
-            } catch (_: Throwable) {
-                // Already closed.
-            }
-            post { listener?.onDisconnected() }
-        }
-        return ending
-    }
-
     private fun post(block: () -> Unit) {
         try {
             callbacks.execute(block)
@@ -429,40 +440,25 @@ class IrohTransport(
         }
     }
 
-    private fun describePaths(conn: Connection): String = try {
-        val paths = conn.paths()
-        val selected = paths.firstOrNull { it.isSelected } ?: paths.firstOrNull()
-        when {
-            selected == null -> "connecting"
-            selected.isRelay -> "relayed ${selected.rttMs}ms"
-            selected.isIp -> "direct ${selected.rttMs}ms"
-            else -> "unknown"
-        }
-    } catch (_: Throwable) {
-        "unknown"
-    }
-
     companion object {
         val ALPN: ByteArray = "carrom-p2p/1".toByteArray(Charsets.UTF_8)
 
-        /** Largest message accepted. A full board state is well under 2 KB. */
-        const val MAX_FRAME = 64 * 1024
+        /** What a joiner is told when somebody else holds the seat. */
+        const val FULL = "That game already has two players."
 
-        private val GREETING = byteArrayOf(0, 0, 0, 0)
         private const val ROOM_FULL = "room-full"
-        private const val CLOSE_NORMAL = 0L
         private const val CLOSE_ROOM_FULL = 1L
 
         private const val ONLINE_TIMEOUT_MS = 10_000L
         private const val DIAL_TIMEOUT_MS = 4_000L
         private const val LOOKUP_TIMEOUT_MS = 8_000L
         private const val STREAM_TIMEOUT_MS = 15_000L
-        private const val SHUTDOWN_TIMEOUT_MS = 3_000L
-        private const val STABLE_SESSION_MS = 5_000L
-        private const val PATH_POLL_MS = 1_000L
-        private const val HEARTBEAT_MS = 2_500L
-        private const val SILENCE_MS = 8_000L
-        private val EMPTY = ByteArray(0)
+        private const val STABLE_MS = 5_000L
+        private const val REBIND_PAUSE_MS = 1_000L
+        private const val TRIES_PER_ENDPOINT = 4
+
+        /** Callers being answered at once. One is a friend; the rest are being told the game is full. */
+        private const val MAX_KNOCKING = 8
 
         fun newSecretKey(): ByteArray = SecretKey.generate().toBytes()
 
@@ -477,32 +473,5 @@ class IrohTransport(
         fun hostIdOf(invite: String): String? = runCatching {
             EndpointTicket.fromString(invite.trim()).endpointAddr().id().toString()
         }.getOrNull()
-
-        private fun backoffMs(attempt: Int): Long = when {
-            attempt <= 1 -> 300L
-            attempt == 2 -> 600L
-            attempt == 3 -> 1_200L
-            attempt == 4 -> 2_000L
-            else -> 3_000L
-        }
-
-        private fun lengthPrefixed(frame: ByteArray): ByteArray {
-            val n = frame.size
-            val out = ByteArray(4 + n)
-            out[0] = (n ushr 24).toByte()
-            out[1] = (n ushr 16).toByte()
-            out[2] = (n ushr 8).toByte()
-            out[3] = n.toByte()
-            frame.copyInto(out, 4)
-            return out
-        }
-
-        private fun readInt(b: ByteArray): Int =
-            ((b[0].toInt() and 0xff) shl 24) or
-                ((b[1].toInt() and 0xff) shl 16) or
-                ((b[2].toInt() and 0xff) shl 8) or
-                (b[3].toInt() and 0xff)
-
-        private fun describe(t: Throwable): String = t.message ?: t.toString()
     }
 }

@@ -19,9 +19,9 @@ private val Sections = listOf(
         "One of you plays white, the other black. White shoots first.",
     "Shooting" to "Your striker sits on the line nearest you. Move it left or right with the slider under the board. " +
         "Then put a finger anywhere on the board, drag back the way a catapult pulls, and let go. " +
+        "You can also keep your finger on the slider and pull it away from the board to do the same. " +
         "The striker flies the opposite way, harder the further you dragged. " +
-        "The dotted line shows where it will go, and the short lines show how the first coin it hits " +
-        "and the striker itself will come away.",
+        "The dotted line shows the start of its path.",
     "Turns" to "Pocket one of your own coins and you shoot again. Otherwise it is your opponent's turn. " +
         "If you pocket one of their coins it stays down and counts for them.",
     "The queen" to "The red coin is the queen. After you pocket it you must cover it: pocket one of your " +
@@ -36,7 +36,8 @@ private val Sections = listOf(
     "Playing a friend" to "Tap Create game and send the invite through any chat app. " +
         "Your friend copies it, opens this app, and taps Join game, then Paste invite. " +
         "The two phones talk to each other directly and nothing is stored anywhere else. " +
-        "If either of you switches apps, the game waits and picks up where it stopped.",
+        "If either of you switches apps, the game waits and picks up where it stopped. " +
+        "If one of you taps Leave, the other is told, and the one who created the game can let somebody else take the seat.",
 )
 
 @Composable

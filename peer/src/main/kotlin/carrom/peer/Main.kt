@@ -4,6 +4,9 @@ import carrom.core.match.Bot
 import carrom.core.match.MatchSession
 import carrom.core.match.Rng
 import carrom.core.match.ShotInput
+import carrom.core.net.Msg
+import carrom.core.net.Protocol
+import carrom.core.net.Refusal
 import carrom.core.rules.Rules
 import carrom.core.rules.SEAT_GUEST
 import carrom.core.rules.SEAT_HOST
@@ -29,9 +32,12 @@ import kotlin.system.exitProcess
  * With --realtime it behaves like a phone: it lines each shot up for a
  * second, sending its aim as it goes, and lets shots roll at their real speed
  * instead of working them out at once.
- * Typing `shots N` or `board B` on its input moves the stopping point, and
- * `quit` ends it.
+ * Typing `shots N` or `board B` on its input moves the stopping point,
+ * `leave` leaves the game as a player does, saying so first, `free` (host)
+ * lets somebody else take the other seat, and `quit` ends it without a word.
  *
+ * `--name N` is what it calls itself. `--key-file F` keeps its identity in F,
+ * so that it is the same player the next time it is started.
  * `--sim-version N` makes it claim to run version N of the simulation, to see
  * how the app treats a player on a different build.
  */
@@ -51,6 +57,8 @@ fun main(args: Array<String>) {
         rematch = "--rematch" in options,
         realtime = "--realtime" in options,
         simVersion = option("--sim-version")?.toInt() ?: SIM_VERSION,
+        name = option("--name") ?: "Computer",
+        key = keyFrom(option("--key-file")),
     )
     player.start()
     while (true) {
@@ -59,6 +67,11 @@ fun main(args: Array<String>) {
         when (words[0]) {
             "shots" -> words.getOrNull(1)?.toIntOrNull()?.let { player.moveStop(turn = it) }
             "board" -> words.getOrNull(1)?.toIntOrNull()?.let { player.moveStop(board = it) }
+            "free" -> player.free()
+            "leave" -> {
+                player.leave()
+                exitProcess(0)
+            }
             "quit" -> break
         }
     }
@@ -68,8 +81,19 @@ fun main(args: Array<String>) {
 }
 
 private fun usage(): Nothing {
-    System.err.println("usage: peer host|join <invite> [--shots N] [--board B] [--seed S] [--rematch] [--realtime] [--stay]")
+    System.err.println(
+        "usage: peer host|join <invite> [--shots N] [--board B] [--seed S] [--rematch] [--realtime] [--stay] " +
+            "[--name N] [--key-file F] [--sim-version N]",
+    )
     exitProcess(2)
+}
+
+/** The key in [path], made and written there if it is not. Without a path, a new one every time. */
+private fun keyFrom(path: String?): ByteArray {
+    path ?: return IrohTransport.newSecretKey()
+    val file = java.io.File(path)
+    if (file.length() == 32L) return file.readBytes()
+    return IrohTransport.newSecretKey().also { file.writeBytes(it) }
 }
 
 private fun say(line: String) {
@@ -86,6 +110,8 @@ private class Player(
     private val rematch: Boolean,
     private val realtime: Boolean,
     simVersion: Int,
+    name: String,
+    key: ByteArray,
 ) {
     // Everything that touches the session runs on this one thread.
     private val table = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "table").apply { isDaemon = true } }
@@ -93,9 +119,10 @@ private class Player(
 
     private val transport = IrohTransport(
         IrohTransport.Config(
-            IrohTransport.newSecretKey(),
+            key,
             if (hosting) IrohTransport.Role.HOST else IrohTransport.Role.JOIN,
             invite = invite,
+            seatTaken = Protocol.encode(Msg.Refused(Refusal.FULL)),
         ),
         table,
     ) { say("log $it") }
@@ -106,12 +133,15 @@ private class Player(
         initial = Rules.newMatch(if (hosting) Random.nextLong(1, Long.MAX_VALUE) else 0L),
         transport = transport,
         simVersion = simVersion,
+        localName = name,
     )
 
     private var saidTicket: String? = null
     private var saidStatus: String? = null
     private var saidHash = 0L
     private var saidSynced = false
+    private var saidEvents = ""
+    private val hosting = hosting
     private var settledAt = System.nanoTime()
     private var lastTick = System.nanoTime()
     private var carry = 0L
@@ -125,6 +155,8 @@ private class Player(
                 settledAt = System.nanoTime()
                 reportState()
             }
+
+            override fun onPeerSeated() = transport.giveSeat()
         }
         table.execute { transport.connect() }
         table.scheduleWithFixedDelay(::tick, 20, 20, TimeUnit.MILLISECONDS)
@@ -140,6 +172,22 @@ private class Player(
         table.execute { transport.close() }
         table.shutdown()
         table.awaitTermination(3, TimeUnit.SECONDS)
+    }
+
+    /** Say goodbye, and give it time to arrive. */
+    fun leave() {
+        table.execute {
+            session.leave()
+            transport.close()
+        }
+        Thread.sleep(2_500)
+    }
+
+    fun free() {
+        table.execute {
+            transport.freeSeat()
+            session.forgetPeer()
+        }
     }
 
     private fun tick() {
@@ -213,6 +261,12 @@ private class Player(
 
     /** Called on every change, so no settled board is missed however fast the next shot follows. */
     private fun reportState() {
+        val events = "left=${session.peerLeft} refused=${session.refused} mismatch=${session.versionMismatch} " +
+            "seat=${if (hosting) transport.seat.value != null else null} name=${session.peerName}"
+        if (events != saidEvents) {
+            saidEvents = events
+            say("peer $events")
+        }
         val synced = session.connected && session.synced
         if (session.isRolling || !synced) {
             if (!synced) saidSynced = false

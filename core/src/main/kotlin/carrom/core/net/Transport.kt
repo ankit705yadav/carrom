@@ -20,7 +20,14 @@ interface Transport {
     /** Queue a message. Dropped without error while disconnected. */
     fun send(frame: ByteArray)
 
-    /** Stop for good and release everything. */
+    /**
+     * End the connection there is now, once what is queued has been sent. The
+     * transport itself carries on: a host waits for the next caller, a joiner
+     * dials again.
+     */
+    fun hangUp()
+
+    /** Stop for good and release everything. What is queued is sent first. */
     fun close()
 
     interface Listener {

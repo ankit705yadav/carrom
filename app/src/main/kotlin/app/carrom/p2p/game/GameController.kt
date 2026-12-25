@@ -20,6 +20,9 @@ import carrom.core.match.Bot
 import carrom.core.match.MatchSession
 import carrom.core.match.Rng
 import carrom.core.match.ShotInput
+import carrom.core.net.Msg
+import carrom.core.net.Protocol
+import carrom.core.net.Refusal
 import carrom.core.rules.GameState
 import carrom.core.rules.Rules
 import carrom.core.rules.SEAT_GUEST
@@ -61,6 +64,8 @@ class GameController(
     secretKey: ByteArray,
     resumed: SavedMatch?,
     private val invite: String?,
+    /** What the player calls themselves, for the other player to see. */
+    name: String = "",
     private val test: TestScript? = null,
     /** Write turn numbers and board hashes to the log, for the automatic checks. */
     private val report: Boolean = false,
@@ -72,7 +77,12 @@ class GameController(
     val transport: IrohTransport? = when (mode) {
         Mode.LOCAL -> null
         Mode.HOST -> IrohTransport(
-            IrohTransport.Config(secretKey, IrohTransport.Role.HOST, allowedPeer = resumed?.peer),
+            IrohTransport.Config(
+                secretKey,
+                IrohTransport.Role.HOST,
+                seat = resumed?.peer,
+                seatTaken = Protocol.encode(Msg.Refused(Refusal.FULL)),
+            ),
             app.mainExecutor,
         ) { Log.d(TAG, it) }
         Mode.GUEST -> IrohTransport(
@@ -94,6 +104,9 @@ class GameController(
             else -> Rules.newMatch(Random.nextLong(1, Long.MAX_VALUE))
         },
         transport = transport,
+        localName = name,
+        peerName = resumed?.peerName.orEmpty(),
+        peerLeft = resumed?.left ?: false,
     )
 
     /** Changes every frame something on the board needs redrawing. */
@@ -123,6 +136,10 @@ class GameController(
     var stalled = false
         private set
 
+    /** Host: somebody called with a different version of the game since the last caller who could play. */
+    var otherVersionCalled = false
+        private set
+
     /** A buzz is due because the turn just came to the local player. */
     var turnPulse by mutableIntStateOf(0)
         private set
@@ -136,10 +153,10 @@ class GameController(
     private var sinceAimSentNanos = 0L
     private var aimDirty = false
     private var sinceSettledNanos = 0L
-    private var savedHash = 0L
-    private var savedPeer: String? = resumed?.peer
+    private var saved: String? = null
     private var loggedHash = 0L
     private var loggedSynced = false
+    private var loggedEvents = ""
     private var loggedTicket: String? = null
     private var loggedStatus: String? = null
     private var foreground = false
@@ -175,6 +192,15 @@ class GameController(
     /** True while the other player has never joined: show the invite. */
     val inLobby: Boolean get() = mode == Mode.HOST && !everConnected
 
+    /** Host: nobody holds the other seat, so whoever comes with the invite takes it. */
+    val seatFree: Boolean get() = mode == Mode.HOST && transport?.seat?.value == null
+
+    /** Joiner: nobody is going to answer, so there is no use in dialling. */
+    private val givenUp: Boolean get() = mode == Mode.GUEST && (session.refused || session.peerLeft)
+
+    /** The invite to send, once the host has one. */
+    val ticket: String? get() = transport?.ticket?.value
+
     fun foreground() {
         if (closed || foreground) return
         foreground = true
@@ -183,18 +209,21 @@ class GameController(
         // let go never ran, and the connection has gone stale. Start clean.
         val away = SystemClock.elapsedRealtime() - leftAt
         if (online && leftAt != 0L && away > GRACE_MS) letGo.run()
-        if (transport != null && !online) {
-            online = true
-            transport.connect()
-            try {
-                connectivity?.registerDefaultNetworkCallback(networkCallback)
-            } catch (_: RuntimeException) {
-                // Too many callbacks registered; iroh still notices most changes itself.
-            }
-        }
+        if (!givenUp) goOnline()
         offlineNanos = 0L
         stalled = false
         revision++
+    }
+
+    private fun goOnline() {
+        if (transport == null || online) return
+        online = true
+        transport.connect()
+        try {
+            connectivity?.registerDefaultNetworkCallback(networkCallback)
+        } catch (_: RuntimeException) {
+            // Too many callbacks registered; iroh still notices most changes itself.
+        }
     }
 
     /**
@@ -231,16 +260,42 @@ class GameController(
     fun retry() {
         offlineNanos = 0L
         stalled = false
+        if (session.refused) session.askAgain()
+        if (foreground) goOnline()
         if (online) transport?.connect()
         revision++
     }
 
+    /** Host: the other player is not coming back, and whoever has the invite may take their place. */
+    fun freeSeat() {
+        transport?.freeSeat()
+        session.forgetPeer()
+    }
+
+    /** Leave the game for good, telling the other player if they can be reached. */
+    fun leave() {
+        if (!closed) session.leave()
+        close()
+    }
+
+    /** Let go of everything. Says nothing to the other player, who will take this device to be away. */
     fun close() {
         if (closed) return
         foreground = false
         closed = true
+        // A message still on its way in must not bring back a game that has been left.
+        session.listener = null
+        session.simEvents = null
         handler.removeCallbacks(letGo)
-        letGo.run()
+        if (online) {
+            online = false
+            try {
+                connectivity?.unregisterNetworkCallback(networkCallback)
+            } catch (_: RuntimeException) {
+                // Was never registered.
+            }
+        }
+        // Not paused first: closing sends what is queued, and pausing would drop it.
         transport?.close()
         sfx.release()
     }
@@ -387,12 +442,19 @@ class GameController(
         sinceSettledNanos = 0L
     }
 
+    override fun onPeerSeated() {
+        transport?.giveSeat()
+        otherVersionCalled = false
+    }
+
     override fun onChanged() {
         if (session.connected && session.synced && !everConnected) everConnected = true
+        if (session.versionMismatch && mode == Mode.HOST) otherVersionCalled = true
         if (session.connected) {
             offlineNanos = 0L
             stalled = false
         }
+        if (givenUp) letGo.run()
         val wasMyTurn = myTurn
         placeStriker()
         if (myTurn && !wasMyTurn && mode != Mode.LOCAL) turnPulse++
@@ -420,13 +482,12 @@ class GameController(
     private fun save() {
         val state = session.state
         // A guest has nothing worth keeping until the host has told it the match.
-        if (mode == Mode.GUEST && state.matchId == 0L) return
-        val peer = if (mode == Mode.HOST) transport?.peerId?.value else null
-        val hash = state.hash()
-        if (hash == savedHash && peer == savedPeer) return
-        savedHash = hash
-        savedPeer = peer
-        store.save(mode, state, invite, peer)
+        if (closed || (mode == Mode.GUEST && state.matchId == 0L)) return
+        val peer = if (mode == Mode.HOST) transport?.seat?.value else null
+        val now = "${state.hash()} $peer ${session.peerLeft} ${session.peerName}"
+        if (now == saved) return
+        saved = now
+        store.save(SavedMatch(mode, state, invite, peer, session.peerName, session.peerLeft))
     }
 
     override fun onBodiesHit(speed: Double, strikerInvolved: Boolean) = sfx.bodiesHit(speed, strikerInvolved)
@@ -465,6 +526,12 @@ class GameController(
     /** Called on every change, so no settled board is missed however fast the next shot follows. */
     private fun reportState() {
         if (!report) return
+        val events = "left=${session.peerLeft} refused=${session.refused} mismatch=${session.versionMismatch} " +
+            "seat=${if (mode == Mode.HOST) !seatFree else null} name=${session.peerName}"
+        if (events != loggedEvents) {
+            loggedEvents = events
+            Log.i(TEST_TAG, "peer $events")
+        }
         val synced = session.connected && session.synced
         if (session.isRolling || !synced) {
             if (!synced) loggedSynced = false
