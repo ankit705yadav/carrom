@@ -1,0 +1,150 @@
+package carrom.core.net
+
+import carrom.core.rules.GameState
+import carrom.core.rules.QUEEN_COVERED
+import carrom.core.rules.QUEEN_ON_BOARD
+import carrom.core.sim.BLACK
+import carrom.core.sim.COIN_COUNT
+import carrom.core.sim.HALF_BOARD
+import carrom.core.sim.NOBODY
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * A settled [GameState] on the wire or on disk. Positions travel as the raw
+ * 64 bits of each double, so what arrives is exactly what was sent no matter
+ * how the text encoding prints numbers.
+ */
+@Serializable
+class StateDto(
+    val matchId: Long,
+    val board: Int,
+    val turn: Int,
+    val toMove: Int,
+    val queen: Int,
+    val queenOwner: Int,
+    val due: List<Int>,
+    val winner: Int,
+    val lastPoints: Int,
+    val points: List<Int>,
+    /** Bit i is set when coin i is pocketed. */
+    val pocketed: Int,
+    val x: List<Long>,
+    val y: List<Long>,
+)
+
+fun GameState.toDto(): StateDto {
+    var mask = 0
+    for (i in 0 until COIN_COUNT) if (pocketed[i]) mask = mask or (1 shl i)
+    return StateDto(
+        matchId = matchId,
+        board = board,
+        turn = turn,
+        toMove = toMove,
+        queen = queen,
+        queenOwner = queenOwner,
+        due = listOf(due[0], due[1]),
+        winner = winner,
+        lastPoints = lastPoints,
+        points = listOf(points[0], points[1]),
+        pocketed = mask,
+        x = List(COIN_COUNT) { x[it].toRawBits() },
+        y = List(COIN_COUNT) { y[it].toRawBits() },
+    )
+}
+
+/** Null if the data is malformed. It came from another device, so check it. */
+fun StateDto.toState(): GameState? {
+    if (x.size != COIN_COUNT || y.size != COIN_COUNT || due.size != 2 || points.size != 2) return null
+    if (board < 1 || turn < 0 || toMove !in 0..BLACK) return null
+    if (queen !in QUEEN_ON_BOARD..QUEEN_COVERED || queenOwner !in NOBODY..BLACK || winner !in NOBODY..BLACK) return null
+    if (due.any { it < 0 } || points.any { it < 0 } || lastPoints < 0) return null
+    val s = GameState(matchId)
+    s.board = board
+    s.turn = turn
+    s.toMove = toMove
+    s.queen = queen
+    s.queenOwner = queenOwner
+    s.due[0] = due[0]
+    s.due[1] = due[1]
+    s.winner = winner
+    s.lastPoints = lastPoints
+    s.points[0] = points[0]
+    s.points[1] = points[1]
+    for (i in 0 until COIN_COUNT) {
+        s.pocketed[i] = pocketed and (1 shl i) != 0
+        val px = Double.fromBits(x[i])
+        val py = Double.fromBits(y[i])
+        // On the board, and a number at all: this also turns away NaN and infinities.
+        if (!(px >= -HALF_BOARD && px <= HALF_BOARD && py >= -HALF_BOARD && py <= HALF_BOARD)) return null
+        s.x[i] = px
+        s.y[i] = py
+    }
+    return s
+}
+
+/** Everything two devices say to each other. Doubles are raw bits throughout. */
+@Serializable
+sealed class Msg {
+    /** Where the opponent is lining up, sent a few times a second while aiming. */
+    @Serializable
+    @SerialName("aim")
+    class Aim(
+        val board: Int,
+        val turn: Int,
+        val x: Long,
+        val vx: Long,
+        val vy: Long,
+        /** False while only the striker is being positioned. */
+        val pulling: Boolean,
+    ) : Msg()
+
+    /** The striker was released. Both devices simulate from this. */
+    @Serializable
+    @SerialName("shot")
+    class Shot(val board: Int, val turn: Int, val x: Long, val vx: Long, val vy: Long) : Msg()
+
+    /** The shooter's settled board, to check the receiver's own replay against. */
+    @Serializable
+    @SerialName("result")
+    class Result(val state: StateDto, val hash: Long) : Msg()
+
+    /**
+     * Sent by both sides on every connect, so a stale device can catch up.
+     * [v] is the sender's [carrom.core.sim.SIM_VERSION]; builds from before
+     * that existed do not send it, and read as version 1.
+     */
+    @Serializable
+    @SerialName("sync")
+    class Sync(val state: StateDto, val hash: Long, val wantsRematch: Boolean, val v: Int = 1) : Msg()
+
+    /** Asks for, or agrees to, another board after [board]. */
+    @Serializable
+    @SerialName("rematch")
+    class Rematch(val board: Int) : Msg()
+}
+
+object Protocol {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        classDiscriminator = "t"
+    }
+
+    fun encode(msg: Msg): ByteArray = json.encodeToString(Msg.serializer(), msg).encodeToByteArray()
+
+    /** Null for anything that does not parse. */
+    fun decode(frame: ByteArray): Msg? = try {
+        json.decodeFromString(Msg.serializer(), frame.decodeToString())
+    } catch (_: Exception) {
+        null
+    }
+
+    fun encodeState(state: GameState): String = json.encodeToString(StateDto.serializer(), state.toDto())
+
+    fun decodeState(text: String): GameState? = try {
+        json.decodeFromString(StateDto.serializer(), text).toState()
+    } catch (_: Exception) {
+        null
+    }
+}

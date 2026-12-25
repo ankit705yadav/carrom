@@ -1,0 +1,544 @@
+package app.carrom.p2p.ui
+
+import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.carrom.p2p.data.Mode
+import app.carrom.p2p.game.BoardView
+import app.carrom.p2p.game.GameController
+import app.carrom.p2p.game.GameLoop
+import app.carrom.p2p.game.StrikerSlider
+import carrom.core.rules.GameState
+import carrom.core.rules.QUEEN_COVERED
+import carrom.core.rules.QUEEN_PENDING
+import carrom.core.rules.QueenEvent
+import carrom.core.rules.SEAT_HOST
+import carrom.core.rules.ShotSummary
+import carrom.core.sim.COINS_PER_SIDE
+import carrom.core.sim.WHITE
+import carrom.net.IrohTransport.Status
+import kotlinx.coroutines.flow.MutableStateFlow
+
+@Composable
+fun GameScreen(
+    controller: GameController,
+    onLeave: () -> Unit,
+    onShare: (String) -> Unit,
+    onCopy: (String) -> Unit,
+) {
+    controller.revision // recompose whenever the match changes
+    GameLoop(controller)
+
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+    val pulse = controller.turnPulse
+    LaunchedEffect(pulse) {
+        if (pulse > 0) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+    }
+
+    val transport = controller.transport
+    val idle = remember { MutableStateFlow<Status>(Status.Idle) }
+    val none = remember { MutableStateFlow<String?>(null) }
+    val status by (transport?.status ?: idle).collectAsState()
+    val ticket by (transport?.ticket ?: none).collectAsState()
+
+    var confirmLeave by rememberSaveable { mutableStateOf(false) }
+    BackHandler { confirmLeave = true }
+
+    Box(Modifier.fillMaxSize().background(Ink.Cloth).safeDrawingPadding()) {
+        when {
+            controller.session.versionMismatch -> DifferentVersions(onClose = { confirmLeave = true })
+            controller.inLobby -> Lobby(controller, status, ticket, onShare, onCopy, onClose = { confirmLeave = true })
+            controller.mode == Mode.GUEST && !controller.everConnected ->
+                Joining(controller, status, onClose = onLeave)
+            else -> Table(controller, status, onLeave = { confirmLeave = true })
+        }
+    }
+
+    if (confirmLeave) {
+        AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            containerColor = Ink.Plum,
+            titleContentColor = Ink.Ivory,
+            textContentColor = Ink.Ivory,
+            title = { Text("Leave this game?", style = Type.Heading) },
+            text = {
+                Text(
+                    if (controller.mode == Mode.LOCAL) "The board and the score will be cleared."
+                    else "The board and the score will be cleared, and your opponent will be left waiting.",
+                    style = Type.Body,
+                )
+            },
+            confirmButton = {
+                LinkButton("Leave game", onClick = {
+                    confirmLeave = false
+                    onLeave()
+                })
+            },
+            dismissButton = { LinkButton("Keep playing", onClick = { confirmLeave = false }) },
+        )
+    }
+}
+
+// --------------------------------------------------------------- the table
+
+@Composable
+private fun Table(controller: GameController, status: Status, onLeave: () -> Unit) {
+    controller.revision
+    val session = controller.session
+    val state = session.state
+    val local = controller.mode == Mode.LOCAL
+    val bottom = controller.bottomSeat
+    val top = 1 - bottom
+    var details by rememberSaveable { mutableStateOf(false) }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // On a short screen everything round the board gives up a little height to it.
+        val compact = maxHeight < 720.dp
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                LinkButton("Leave", onLeave)
+                Spacer(Modifier.weight(1f))
+                Text("Board ${state.board}", style = Type.Small, color = Ink.Quiet)
+                if (!local) {
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = connectionWord(controller, status),
+                        style = Type.Small,
+                        color = if (session.connected) Ink.Quiet else Ink.Marigold,
+                        modifier = Modifier.clickable { details = !details }.padding(vertical = 14.dp),
+                    )
+                }
+            }
+            if (details && !local) Details(controller, status)
+
+            Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+                // With one phone between two people, the far player reads from the far side.
+                Tray(controller, top, name = nameOf(controller, top), compact, modifier = if (local) Modifier.rotate(180f) else Modifier)
+                // Each player places the striker from their own side of the board.
+                if (local) StrikerSlider(controller, far = true, compact = compact, modifier = Modifier.padding(horizontal = 14.dp))
+
+                Box(
+                    Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BoardView(controller)
+                    when {
+                        state.isOver -> BoardOver(controller, onLeave)
+                        !local && !session.connected -> Away(controller, status)
+                    }
+                }
+
+                StrikerSlider(controller, compact = compact, modifier = Modifier.padding(horizontal = 14.dp))
+                Tray(controller, bottom, name = nameOf(controller, bottom), compact)
+                Text(
+                    text = notice(controller),
+                    style = Type.Small,
+                    color = Ink.Ivory,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 24.dp, vertical = if (compact) 2.dp else 6.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun nameOf(controller: GameController, seat: Int): String = when {
+    controller.mode == Mode.LOCAL -> if (seat == SEAT_HOST) "Player 1" else "Player 2"
+    seat == controller.bottomSeat -> "You"
+    else -> "Opponent"
+}
+
+/**
+ * One player's side of the table: who they are, the coins they have pocketed
+ * lined up in a tray, and their score for the session.
+ */
+@Composable
+private fun Tray(controller: GameController, seat: Int, name: String, compact: Boolean, modifier: Modifier = Modifier) {
+    controller.revision
+    val state = controller.session.state
+    val colour = state.colourOf(seat)
+    val down = COINS_PER_SIDE - state.onBoard(colour)
+    val toPlay = !state.isOver && state.toMove == colour
+    val queenHeld = state.queenOwner == colour && (state.queen == QUEEN_PENDING || state.queen == QUEEN_COVERED)
+    val queenSafe = state.queenOwner == colour && state.queen == QUEEN_COVERED
+    val colourWord = if (colour == WHITE) "white" else "black"
+    val line = when {
+        state.isOver -> if (state.winner == colour) "Won this board" else ""
+        state.due[colour] > 0 -> "Owes ${state.due[colour]} ${if (state.due[colour] == 1) "coin" else "coins"}"
+        queenHeld && !queenSafe -> "Must cover the queen"
+        toPlay -> "To play"
+        else -> ""
+    }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (toPlay) Ink.ClothLift else Ink.ClothDeep)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$name, $colourWord, $down of $COINS_PER_SIDE coins pocketed, " +
+                    "${state.points[seat]} points. $line"
+            }
+            .padding(start = 0.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(6.dp).height(if (compact) 48.dp else 60.dp).background(if (toPlay) Ink.Marigold else Color.Transparent))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.width(96.dp)) {
+            Text(name, style = Type.Name, color = if (toPlay) Ink.Marigold else Ink.Ivory, maxLines = 1)
+            Text(line.ifEmpty { "Plays $colourWord" }, style = Type.Small, color = Ink.Quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Canvas(Modifier.weight(1f).height(if (compact) 32.dp else 40.dp)) {
+            val slots = COINS_PER_SIDE + 1
+            val step = size.width / slots
+            val r = minOf(step * 0.42f, size.height * 0.42f)
+            val face = if (colour == WHITE) Ink.Ivory else Ink.Charcoal
+            val groove = if (colour == WHITE) Ink.IvoryShade else Ink.CharcoalLift
+            for (i in 0 until COINS_PER_SIDE) {
+                val c = Offset(step * (i + 0.5f), size.height / 2f)
+                if (i < down) {
+                    drawCircle(face, r, c)
+                    drawCircle(groove, r * 0.58f, c, style = Stroke(r * 0.16f))
+                    // Black on a dark strip needs an edge to be seen at all.
+                    if (colour != WHITE) drawCircle(Ink.Quiet, r, c, style = Stroke(r * 0.12f))
+                } else {
+                    drawCircle(Ink.Quiet.copy(alpha = 0.35f), r * 0.9f, c, style = Stroke(r * 0.14f))
+                }
+            }
+            // The last slot is the queen's.
+            val q = Offset(step * (slots - 0.5f), size.height / 2f)
+            when {
+                queenSafe -> {
+                    drawCircle(Ink.Lac, r, q)
+                    drawCircle(Color(0xFF8E1630), r * 0.62f, q, style = Stroke(r * 0.16f))
+                }
+                queenHeld -> {
+                    drawCircle(Ink.Lac.copy(alpha = 0.35f), r, q)
+                    drawCircle(Ink.Lac, r, q, style = Stroke(r * 0.2f))
+                }
+                else -> drawCircle(Ink.Lac.copy(alpha = 0.5f), r * 0.9f, q, style = Stroke(r * 0.14f))
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(state.points[seat].toString(), style = Type.Score, color = Ink.Ivory, textAlign = TextAlign.End, modifier = Modifier.width(36.dp))
+    }
+}
+
+/** One or two plain sentences about what just happened and what to do now. */
+private fun notice(controller: GameController): String {
+    val session = controller.session
+    val state = session.state
+    if (state.isOver) return ""
+    val local = controller.mode == Mode.LOCAL
+    val last = session.lastSummary?.takeIf { state.turn > 0 }
+    val said = if (last != null && !session.isRolling) describe(last, controller) else ""
+    val next = when {
+        session.isRolling -> ""
+        !local && !session.connected -> ""
+        session.awaitingResult -> "Checking the board with your opponent."
+        local -> if (state.turn == 0) "Place the striker with the slider, then drag back on the board and let go." else ""
+        session.isLocalTurn() ->
+            if (state.turn == 0 && state.board == 1) "You break. Place the striker with the slider, then drag back on the board and let go."
+            else "Your turn."
+        else -> if (state.turn == 0) "Your opponent breaks." else "Your opponent is aiming."
+    }
+    return listOf(said, next).filter { it.isNotEmpty() }.joinToString(" ")
+}
+
+private fun describe(shot: ShotSummary, controller: GameController): String {
+    val who = when {
+        controller.mode == Mode.LOCAL -> if (controller.session.state.seatOf(shot.shooter) == SEAT_HOST) "Player 1" else "Player 2"
+        controller.session.localColour() == shot.shooter -> "You"
+        else -> "Your opponent"
+    }
+    val back = shot.returned.size
+    val coins = if (back == 1) "1 coin comes back" else "$back coins come back"
+    return when {
+        shot.lastCoinFoul -> "Foul: the last coin went down before the queen. $coins."
+        shot.foul && back > 0 -> "Foul: $who pocketed the striker. $coins."
+        shot.foul -> "Foul: $who pocketed the striker and ${if (who == "You") "owe" else "owes"} a coin."
+        shot.queen == QueenEvent.COVERED -> "$who covered the queen."
+        shot.queen == QueenEvent.POCKETED -> "$who pocketed the queen and must cover it next shot."
+        shot.queen == QueenEvent.RETURNED -> "The queen was not covered and is back in the centre."
+        back > 0 -> "$coins."
+        else -> ""
+    }
+}
+
+// --------------------------------------------------------- over the board
+
+@Composable
+private fun Panel(content: @Composable () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth(0.84f)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Ink.Plum.copy(alpha = 0.96f))
+            .padding(horizontal = 22.dp, vertical = 20.dp),
+    ) { content() }
+}
+
+@Composable
+private fun BoardOver(controller: GameController, onLeave: () -> Unit) {
+    controller.revision
+    val session = controller.session
+    val state = session.state
+    val local = controller.mode == Mode.LOCAL
+    val winnerSeat = state.seatOf(state.winner)
+    val title = when {
+        local -> "${nameOf(controller, winnerSeat)} wins the board"
+        winnerSeat == controller.bottomSeat -> "You won the board"
+        else -> "Your opponent won the board"
+    }
+    val points = if (state.lastPoints == 1) "1 point" else "${state.lastPoints} points"
+    val left = state.onBoard(1 - state.winner)
+    val forQueen = state.lastPoints - left
+    val reason = when {
+        forQueen > 0 && left > 0 -> "$points: $left for the coins left on the board and $forQueen for the queen."
+        forQueen > 0 -> "$points for the queen."
+        else -> "$points for the coins left on the board."
+    }
+    Panel {
+        Text(title, style = Type.Heading, color = Ink.Ivory)
+        Spacer(Modifier.height(6.dp))
+        Text(reason, style = Type.Body, color = Ink.Ivory)
+        Spacer(Modifier.height(14.dp))
+        for (seat in listOf(controller.bottomSeat, 1 - controller.bottomSeat)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(nameOf(controller, seat), style = Type.Name, color = Ink.Ivory, modifier = Modifier.weight(1f))
+                Text(state.points[seat].toString(), style = Type.Score, color = if (seat == winnerSeat) Ink.Marigold else Ink.Ivory)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        when {
+            local -> MainButton("Play next board", controller::requestRematch)
+            session.localWantsRematch -> Text("Waiting for your opponent to agree.", style = Type.Body, color = Ink.Marigold)
+            else -> {
+                if (session.remoteWantsRematch) {
+                    Text("Your opponent wants another board.", style = Type.Body, color = Ink.Marigold)
+                    Spacer(Modifier.height(10.dp))
+                }
+                MainButton("Play next board", controller::requestRematch, enabled = session.connected && session.synced)
+            }
+        }
+        Text(
+            "The other player breaks next.",
+            style = Type.Small,
+            color = Ink.Ivory.copy(alpha = 0.75f),
+            modifier = Modifier.padding(top = 10.dp),
+        )
+        LinkButton("Leave game", onLeave)
+    }
+}
+
+@Composable
+private fun Away(controller: GameController, status: Status) {
+    controller.revision
+    Panel {
+        val failed = status as? Status.Failed
+        Text(
+            when {
+                failed != null -> "Could not connect"
+                controller.stalled -> "Still trying to reconnect"
+                else -> "Your opponent is away"
+            },
+            style = Type.Heading,
+            color = Ink.Ivory,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            when {
+                failed != null -> failed.reason
+                controller.stalled ->
+                    "Make sure both phones are online and your opponent has the game open. " +
+                        "The board is saved and play carries on as soon as you are connected."
+                else -> "The game is paused and picks up by itself when they are back."
+            },
+            style = Type.Body,
+            color = Ink.Ivory,
+        )
+        if (failed != null) {
+            Spacer(Modifier.height(14.dp))
+            MainButton("Try again", controller::retry)
+        }
+    }
+}
+
+private fun connectionWord(controller: GameController, status: Status): String = when {
+    controller.session.connected -> "Connected"
+    status is Status.Failed -> "Not connected"
+    else -> "Reconnecting"
+}
+
+/** Numbers for when something seems off. Opened by tapping the connection word. */
+@Composable
+private fun Details(controller: GameController, status: Status) {
+    controller.tick
+    val session = controller.session
+    val state: GameState = session.state
+    val path = (status as? Status.Connected)?.path ?: status.toString()
+    Text(
+        "Path: $path\n" +
+            "Turn ${state.turn} of board ${state.board}, check ${java.lang.Long.toHexString(state.hash()).takeLast(8)}\n" +
+            "Mismatches repaired: ${session.desyncs}. Shots refused: ${session.rejectedShots}.",
+        style = Type.Small,
+        color = Ink.Quiet,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 6.dp),
+    )
+}
+
+// ------------------------------------------------ before the game has begun
+
+/**
+ * The two phones would not agree on where the coins end up, so there is
+ * nothing to show but the way out of it.
+ */
+@Composable
+private fun DifferentVersions(onClose: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
+        LinkButton("Leave", onClose)
+        Spacer(Modifier.height(12.dp))
+        Text("Different versions", style = Type.Heading, color = Ink.Ivory)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Your friend's phone has a different version of this game, and the two would not agree " +
+                "on where the coins come to rest. Install the same version on both phones, then open the game again.",
+            style = Type.Body,
+            color = Ink.Marigold,
+        )
+    }
+}
+
+@Composable
+private fun Lobby(
+    controller: GameController,
+    status: Status,
+    ticket: String?,
+    onShare: (String) -> Unit,
+    onCopy: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    controller.revision
+    var copied by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
+        LinkButton("Close this game", onClose)
+        Spacer(Modifier.height(12.dp))
+        Text("Invite a friend", style = Type.Heading, color = Ink.Ivory)
+        Spacer(Modifier.height(12.dp))
+        val failed = status as? Status.Failed
+        when {
+            failed != null -> {
+                Text("Could not get an invite. ${failed.reason}", style = Type.Body, color = Ink.Marigold)
+                Spacer(Modifier.height(20.dp))
+                MainButton("Try again", controller::retry)
+            }
+            ticket == null -> {
+                Text(
+                    if (controller.stalled) "Still getting your invite ready. Check that this phone is online."
+                    else "Getting your invite ready.",
+                    style = Type.Body,
+                    color = Ink.Quiet,
+                )
+            }
+            else -> {
+                Text(
+                    "Send the invite through any chat app, then come back to this screen. " +
+                        "The game starts when your friend joins.",
+                    style = Type.Body,
+                    color = Ink.Quiet,
+                )
+                Spacer(Modifier.height(28.dp))
+                MainButton("Share invite", onClick = { onShare(ticket) })
+                Spacer(Modifier.height(12.dp))
+                OtherButton(if (copied) "Invite copied" else "Copy invite", onClick = {
+                    onCopy(ticket)
+                    copied = true
+                })
+                Spacer(Modifier.height(28.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(Ink.Marigold))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Waiting for your friend to join.", style = Type.Body, color = Ink.Ivory)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("You will play white and shoot first.", style = Type.Small, color = Ink.Quiet)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Joining(controller: GameController, status: Status, onClose: () -> Unit) {
+    controller.revision
+    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
+        LinkButton("Cancel", onClose)
+        Spacer(Modifier.height(12.dp))
+        val failed = status as? Status.Failed
+        Text(if (failed != null) "Could not join" else "Joining the game", style = Type.Heading, color = Ink.Ivory)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            when {
+                failed != null -> failed.reason
+                controller.stalled ->
+                    "Still trying. Make sure your friend has the game open on the invite screen " +
+                        "and that both phones are online. If the invite is an old one, ask for a new one."
+                else -> "Finding your friend's phone. This usually takes a few seconds."
+            },
+            style = Type.Body,
+            color = if (failed != null || controller.stalled) Ink.Marigold else Ink.Quiet,
+        )
+        if (failed != null) {
+            Spacer(Modifier.height(20.dp))
+            MainButton("Try again", controller::retry)
+        }
+    }
+}

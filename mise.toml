@@ -1,0 +1,5 @@
+# The Android Gradle Plugin needs JDK 17 or newer and iroh's Kotlin bindings are
+# compiled for Java 21, so the build runs on the JDK 25 LTS. The machine default
+# (JDK 27) is newer than Gradle is tested against.
+[tools]
+java = "temurin-25"

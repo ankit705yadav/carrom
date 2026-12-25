@@ -1,0 +1,129 @@
+package app.carrom.p2p
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import app.carrom.p2p.data.Invite
+import app.carrom.p2p.game.TestScript
+import app.carrom.p2p.ui.CarromTheme
+import app.carrom.p2p.ui.GameScreen
+import app.carrom.p2p.ui.HomeScreen
+import app.carrom.p2p.ui.HowToPlayScreen
+import app.carrom.p2p.ui.Ink
+import app.carrom.p2p.ui.JoinScreen
+import app.carrom.p2p.ui.LinkButton
+import app.carrom.p2p.ui.Type
+
+class MainActivity : ComponentActivity() {
+    private val model: AppViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        if (savedInstanceState == null) handle(intent)
+        setContent {
+            CarromTheme { App(model, ::shareInvite, ::copyInvite) }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handle(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        model.onStart()
+    }
+
+    override fun onStop() {
+        // Android closes an app's sockets in the background, so the match
+        // lets go of its connection now and takes it up again in onStart.
+        if (!isChangingConfigurations) model.onStop()
+        super.onStop()
+    }
+
+    private fun handle(intent: Intent?) {
+        intent ?: return
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val test = intent.getStringExtra("test")
+        if (debuggable && test != null) {
+            // adb shell am start -n app.carrom.p2p/.MainActivity --es test host --ei shots 10 --el seed 7
+            // test: host, join (with --es ticket), local, or resume. See scripts/two-device-test.sh.
+            val script = TestScript(
+                stopBoard = intent.getIntExtra("board", 1),
+                stopTurn = intent.getIntExtra("shots", 0),
+                seed = intent.getLongExtra("seed", 1L),
+                rematch = intent.getBooleanExtra("rematch", false),
+            )
+            model.runTest(test, intent.getStringExtra("ticket"), script)
+            return
+        }
+        if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme == Invite.SCHEME) {
+            model.openInvite(intent.dataString)
+        }
+    }
+
+    private fun shareInvite(ticket: String) {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, Invite.message(ticket))
+        startActivity(Intent.createChooser(send, "Send invite with"))
+    }
+
+    private fun copyInvite(ticket: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Carrom invite", Invite.message(ticket)))
+    }
+}
+
+@Composable
+private fun App(model: AppViewModel, onShare: (String) -> Unit, onCopy: (String) -> Unit) {
+    val controller = model.controller
+    when (model.screen) {
+        Screen.JOIN -> {
+            BackHandler { model.show(Screen.HOME) }
+            JoinScreen(onJoin = model::join, onBack = { model.show(Screen.HOME) })
+        }
+        Screen.HOW_TO_PLAY -> {
+            BackHandler { model.show(Screen.HOME) }
+            HowToPlayScreen(onBack = { model.show(Screen.HOME) })
+        }
+        Screen.GAME -> if (controller != null) {
+            GameScreen(controller, onLeave = model::leave, onShare = onShare, onCopy = onCopy)
+        }
+        Screen.HOME -> HomeScreen(
+            onCreate = model::createGame,
+            onJoin = { model.show(Screen.JOIN) },
+            onLocal = model::passAndPlay,
+            onHowTo = { model.show(Screen.HOW_TO_PLAY) },
+        )
+    }
+
+    if (model.waitingInvite != null) {
+        AlertDialog(
+            onDismissRequest = { model.answerWaitingInvite(false) },
+            containerColor = Ink.Plum,
+            titleContentColor = Ink.Ivory,
+            textContentColor = Ink.Ivory,
+            title = { Text("Join the new game?", style = Type.Heading) },
+            text = { Text("You opened an invite while a game is on the table. Joining it ends the game you are in.", style = Type.Body) },
+            confirmButton = { LinkButton("Join new game", onClick = { model.answerWaitingInvite(true) }) },
+            dismissButton = { LinkButton("Stay here", onClick = { model.answerWaitingInvite(false) }) },
+        )
+    }
+}

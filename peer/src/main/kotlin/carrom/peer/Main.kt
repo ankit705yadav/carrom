@@ -1,0 +1,235 @@
+package carrom.peer
+
+import carrom.core.match.Bot
+import carrom.core.match.MatchSession
+import carrom.core.match.Rng
+import carrom.core.match.ShotInput
+import carrom.core.rules.Rules
+import carrom.core.rules.SEAT_GUEST
+import carrom.core.rules.SEAT_HOST
+import carrom.core.sim.SIM_VERSION
+import carrom.core.sim.STEPS_PER_SECOND
+import carrom.net.IrohTransport
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+import kotlin.system.exitProcess
+
+/**
+ * A carrom player with no screen, for testing network play from a terminal.
+ * It speaks the same protocol as the app over the same transport, takes its
+ * turns with the same shot picker the app's automatic check uses, and prints
+ * the turn number and board hash after every shot so the two sides can be
+ * compared line by line.
+ *
+ *     peer host [--shots N] [--board B] [--seed S] [--rematch] [--realtime]
+ *     peer join <invite> [--shots N] [--board B] [--seed S] [--rematch] [--realtime]
+ *
+ * It plays its turns until board B (default 1) has had N shots, then waits.
+ * With --realtime it behaves like a phone: it lines each shot up for a
+ * second, sending its aim as it goes, and lets shots roll at their real speed
+ * instead of working them out at once.
+ * Typing `shots N` or `board B` on its input moves the stopping point, and
+ * `quit` ends it.
+ *
+ * `--sim-version N` makes it claim to run version N of the simulation, to see
+ * how the app treats a player on a different build.
+ */
+fun main(args: Array<String>) {
+    val command = args.firstOrNull()
+    val invite = if (command == "join") args.getOrNull(1) ?: usage() else null
+    if (command != "host" && command != "join") usage()
+    val options = args.drop(if (command == "join") 2 else 1)
+    fun option(name: String): String? = options.indexOf(name).takeIf { it >= 0 }?.let { options.getOrNull(it + 1) }
+
+    val player = Player(
+        hosting = command == "host",
+        invite = invite,
+        stopBoard = option("--board")?.toInt() ?: 1,
+        stopTurn = option("--shots")?.toInt() ?: 10,
+        seed = option("--seed")?.toLong() ?: 1L,
+        rematch = "--rematch" in options,
+        realtime = "--realtime" in options,
+        simVersion = option("--sim-version")?.toInt() ?: SIM_VERSION,
+    )
+    player.start()
+    while (true) {
+        val line = readlnOrNull()?.trim() ?: break
+        val words = line.split(' ')
+        when (words[0]) {
+            "shots" -> words.getOrNull(1)?.toIntOrNull()?.let { player.moveStop(turn = it) }
+            "board" -> words.getOrNull(1)?.toIntOrNull()?.let { player.moveStop(board = it) }
+            "quit" -> break
+        }
+    }
+    if (options.contains("--stay")) Thread.currentThread().join()
+    player.stop()
+    exitProcess(0)
+}
+
+private fun usage(): Nothing {
+    System.err.println("usage: peer host|join <invite> [--shots N] [--board B] [--seed S] [--rematch] [--realtime] [--stay]")
+    exitProcess(2)
+}
+
+private fun say(line: String) {
+    println("CARROM_TEST $line")
+    System.out.flush()
+}
+
+private class Player(
+    hosting: Boolean,
+    invite: String?,
+    @Volatile private var stopBoard: Int,
+    @Volatile private var stopTurn: Int,
+    seed: Long,
+    private val rematch: Boolean,
+    private val realtime: Boolean,
+    simVersion: Int,
+) {
+    // Everything that touches the session runs on this one thread.
+    private val table = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "table").apply { isDaemon = true } }
+    private val rng = Rng(seed)
+
+    private val transport = IrohTransport(
+        IrohTransport.Config(
+            IrohTransport.newSecretKey(),
+            if (hosting) IrohTransport.Role.HOST else IrohTransport.Role.JOIN,
+            invite = invite,
+        ),
+        table,
+    ) { say("log $it") }
+
+    private val session = MatchSession(
+        localSeat = if (hosting) SEAT_HOST else SEAT_GUEST,
+        isHost = hosting,
+        initial = Rules.newMatch(if (hosting) Random.nextLong(1, Long.MAX_VALUE) else 0L),
+        transport = transport,
+        simVersion = simVersion,
+    )
+
+    private var saidTicket: String? = null
+    private var saidStatus: String? = null
+    private var saidHash = 0L
+    private var saidSynced = false
+    private var settledAt = System.nanoTime()
+    private var lastTick = System.nanoTime()
+    private var carry = 0L
+    private var lining: ShotInput? = null
+    private var liningSince = 0L
+    private var ticks = 0
+
+    fun start() {
+        session.listener = object : MatchSession.Listener {
+            override fun onChanged() {
+                settledAt = System.nanoTime()
+                reportState()
+            }
+        }
+        table.execute { transport.connect() }
+        table.scheduleWithFixedDelay(::tick, 20, 20, TimeUnit.MILLISECONDS)
+    }
+
+    fun moveStop(board: Int = stopBoard, turn: Int = stopTurn) {
+        stopBoard = board
+        stopTurn = turn
+        say("stop board=$board turn=$turn")
+    }
+
+    fun stop() {
+        table.execute { transport.close() }
+        table.shutdown()
+        table.awaitTermination(3, TimeUnit.SECONDS)
+    }
+
+    private fun tick() {
+        try {
+            report()
+            val now = System.nanoTime()
+            val elapsed = now - lastTick
+            lastTick = now
+            ticks++
+            if (session.isRolling) {
+                if (realtime) {
+                    // Roll at the speed a screen would show it, faster if the opponent has played on.
+                    carry += elapsed
+                    val steps = (carry * STEPS_PER_SECOND / 1_000_000_000L).toInt()
+                    carry -= steps * 1_000_000_000L / STEPS_PER_SECOND
+                    session.advance(if (session.isBehind) steps * 4 else steps)
+                } else {
+                    session.finishShot()
+                }
+                return
+            }
+            carry = 0L
+            val state = session.state
+            if (state.isOver) {
+                if (rematch && state.board < stopBoard && !session.localWantsRematch && session.connected && session.synced) {
+                    session.requestRematch()
+                }
+                return
+            }
+            val wanted = state.board < stopBoard || (state.board == stopBoard && state.turn < stopTurn)
+            val rested = System.nanoTime() - settledAt > 300_000_000L
+            if (!(wanted && rested && session.canShoot())) {
+                lining = null
+                return
+            }
+            if (!realtime) {
+                val shot = Bot.bestShot(state, rng, tries = 6)
+                session.shoot(shot.strikerX, shot.vx, shot.vy)
+                return
+            }
+            // Pull back over a second, as a person would, then let go.
+            val shot = lining ?: Bot.bestShot(state, rng, tries = 6).also {
+                lining = it
+                liningSince = now
+            }
+            val pulled = (now - liningSince) / 1_000_000_000.0
+            if (pulled < 1.0) {
+                if (ticks % 3 == 0) session.aim(shot.strikerX, shot.vx * pulled, shot.vy * pulled, pulling = true)
+            } else {
+                lining = null
+                session.shoot(shot.strikerX, shot.vx, shot.vy)
+            }
+        } catch (t: Throwable) {
+            say("error $t")
+        }
+    }
+
+    private fun report() {
+        val ticket = transport.ticket.value
+        if (ticket != null && ticket != saidTicket) {
+            saidTicket = ticket
+            say("ticket=$ticket")
+        }
+        val status = transport.status.value.toString()
+        if (status != saidStatus) {
+            saidStatus = status
+            say("status=$status")
+        }
+        reportState()
+    }
+
+    /** Called on every change, so no settled board is missed however fast the next shot follows. */
+    private fun reportState() {
+        val synced = session.connected && session.synced
+        if (session.isRolling || !synced) {
+            if (!synced) saidSynced = false
+            return
+        }
+        val state = session.state
+        val hash = state.hash()
+        if (!saidSynced) {
+            saidSynced = true
+            say("synced board=${state.board} turn=${state.turn} hash=$hash")
+        }
+        if (hash != saidHash) {
+            saidHash = hash
+            say(
+                "state board=${state.board} turn=${state.turn} hash=$hash desyncs=${session.desyncs} " +
+                    "rejected=${session.rejectedShots} over=${state.isOver}",
+            )
+        }
+    }
+}

@@ -1,0 +1,533 @@
+package app.carrom.p2p.game
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.setValue
+import app.carrom.p2p.audio.Sfx
+import app.carrom.p2p.data.MatchStore
+import app.carrom.p2p.data.Mode
+import app.carrom.p2p.data.SavedMatch
+import carrom.core.match.Bot
+import carrom.core.match.MatchSession
+import carrom.core.match.Rng
+import carrom.core.match.ShotInput
+import carrom.core.rules.GameState
+import carrom.core.rules.Rules
+import carrom.core.rules.SEAT_GUEST
+import carrom.core.rules.SEAT_HOST
+import carrom.core.rules.ShotSummary
+import carrom.core.sim.BLACK
+import carrom.core.sim.MAX_SHOT_SPEED
+import carrom.core.sim.MIN_SHOT_SPEED
+import carrom.core.sim.POCKET_CENTRE
+import carrom.core.sim.STEPS_PER_SECOND
+import carrom.core.sim.World
+import carrom.net.IrohTransport
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+/** A coin that has just gone down a pocket and is still being drawn sinking. */
+class Drop(val body: Int, val x: Double, val y: Double, val startNanos: Long)
+
+/**
+ * The program takes this device's turns, for the automatic two-device check:
+ * until board [stopBoard] has had [stopTurn] shots, asking for the next board
+ * along the way if [rematch] is set.
+ */
+class TestScript(val stopBoard: Int, val stopTurn: Int, seed: Long, val rematch: Boolean) {
+    val rng = Rng(seed)
+}
+
+/**
+ * Everything one match needs on this device: the session, its connection,
+ * storage, sound, and the striker the player is lining up. The screen reads
+ * from here and calls back into it; nothing here draws.
+ *
+ * Main thread only.
+ */
+class GameController(
+    context: Context,
+    val mode: Mode,
+    private val store: MatchStore,
+    secretKey: ByteArray,
+    resumed: SavedMatch?,
+    private val invite: String?,
+    private val test: TestScript? = null,
+    /** Write turn numbers and board hashes to the log, for the automatic checks. */
+    private val report: Boolean = false,
+) : MatchSession.Listener, World.Events {
+
+    private val app = context.applicationContext
+    private val sfx = Sfx(app)
+
+    val transport: IrohTransport? = when (mode) {
+        Mode.LOCAL -> null
+        Mode.HOST -> IrohTransport(
+            IrohTransport.Config(secretKey, IrohTransport.Role.HOST, allowedPeer = resumed?.peer),
+            app.mainExecutor,
+        ) { Log.d(TAG, it) }
+        Mode.GUEST -> IrohTransport(
+            IrohTransport.Config(secretKey, IrohTransport.Role.JOIN, invite = invite),
+            app.mainExecutor,
+        ) { Log.d(TAG, it) }
+    }
+
+    val session = MatchSession(
+        localSeat = when (mode) {
+            Mode.LOCAL -> null
+            Mode.HOST -> SEAT_HOST
+            Mode.GUEST -> SEAT_GUEST
+        },
+        isHost = mode != Mode.GUEST,
+        initial = resumed?.state ?: when (mode) {
+            // A guest learns which match it is in from the host's first message.
+            Mode.GUEST -> Rules.newMatch(0L)
+            else -> Rules.newMatch(Random.nextLong(1, Long.MAX_VALUE))
+        },
+        transport = transport,
+    )
+
+    /** Changes every frame something on the board needs redrawing. */
+    var tick by mutableLongStateOf(0L)
+        private set
+
+    /** Changes whenever the text around the board may need to. */
+    var revision by mutableIntStateOf(0)
+        private set
+
+    // The local player's aim, in board centimetres. The striker's place is
+    // state, so the slider that shows it follows without being told.
+    var strikerX by mutableDoubleStateOf(0.0)
+        private set
+    var pulling = false
+        private set
+    var pullX = 0.0
+        private set
+    var pullY = 0.0
+        private set
+
+    /** True once the other player has been connected at least once. */
+    var everConnected = resumed?.state?.let { it.turn > 0 || it.board > 1 } ?: false
+        private set
+
+    /** Trying to connect for long enough that the player should be told why. */
+    var stalled = false
+        private set
+
+    /** A buzz is due because the turn just came to the local player. */
+    var turnPulse by mutableIntStateOf(0)
+        private set
+
+    /** Coins sinking into pockets right now. */
+    val drops = ArrayList<Drop>()
+
+    private var clockNanos = 0L
+    private var carryNanos = 0L
+    private var offlineNanos = 0L
+    private var sinceAimSentNanos = 0L
+    private var aimDirty = false
+    private var sinceSettledNanos = 0L
+    private var savedHash = 0L
+    private var savedPeer: String? = resumed?.peer
+    private var loggedHash = 0L
+    private var loggedSynced = false
+    private var loggedTicket: String? = null
+    private var loggedStatus: String? = null
+    private var foreground = false
+    private var closed = false
+
+    private val connectivity = app.getSystemService(ConnectivityManager::class.java)
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            transport?.networkChanged()
+        }
+
+        override fun onLost(network: Network) {
+            transport?.networkChanged()
+        }
+    }
+
+    init {
+        session.listener = this
+        session.simEvents = this
+        placeStriker()
+        save()
+    }
+
+    /**
+     * The person at the bottom of the screen: the local player, or the first
+     * player when two share one phone. Colours swap between boards, so the
+     * view is turned whenever this seat is playing black.
+     */
+    val bottomSeat: Int get() = session.localSeat ?: SEAT_HOST
+
+    val flipped: Boolean get() = session.state.colourOf(bottomSeat) == BLACK
+
+    /** True while the other player has never joined: show the invite. */
+    val inLobby: Boolean get() = mode == Mode.HOST && !everConnected
+
+    fun foreground() {
+        if (closed || foreground) return
+        foreground = true
+        handler.removeCallbacks(letGo)
+        // Asleep for longer than the grace period: the timer that should have
+        // let go never ran, and the connection has gone stale. Start clean.
+        val away = SystemClock.elapsedRealtime() - leftAt
+        if (online && leftAt != 0L && away > GRACE_MS) letGo.run()
+        if (transport != null && !online) {
+            online = true
+            transport.connect()
+            try {
+                connectivity?.registerDefaultNetworkCallback(networkCallback)
+            } catch (_: RuntimeException) {
+                // Too many callbacks registered; iroh still notices most changes itself.
+            }
+        }
+        offlineNanos = 0L
+        stalled = false
+        revision++
+    }
+
+    /**
+     * The app left the screen. Android stops serving an app's sockets once it
+     * has been in the background for a while, so the connection is closed
+     * properly and reopened on return. A glance at another app is not worth
+     * that: reconnecting costs several seconds, so for a short while the
+     * connection is simply left open.
+     */
+    fun background() {
+        if (!foreground) return
+        foreground = false
+        pulling = false
+        leftAt = SystemClock.elapsedRealtime()
+        if (online) handler.postDelayed(letGo, GRACE_MS)
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var online = false
+    private var leftAt = 0L
+
+    private val letGo = Runnable {
+        if (!online) return@Runnable
+        online = false
+        transport?.pause()
+        try {
+            connectivity?.unregisterNetworkCallback(networkCallback)
+        } catch (_: RuntimeException) {
+            // Was never registered.
+        }
+    }
+
+    /** Start connecting again after the player asked to. */
+    fun retry() {
+        offlineNanos = 0L
+        stalled = false
+        if (online) transport?.connect()
+        revision++
+    }
+
+    fun close() {
+        if (closed) return
+        foreground = false
+        closed = true
+        handler.removeCallbacks(letGo)
+        letGo.run()
+        transport?.close()
+        sfx.release()
+    }
+
+    /** Called once per drawn frame with the time since the last one. */
+    fun onFrame(elapsedNanos: Long) {
+        sfx.newFrame()
+        val elapsed = elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)
+        clockNanos += elapsed
+        if (drops.isNotEmpty()) {
+            drops.removeAll { clockNanos - it.startNanos >= DROP_NANOS }
+            tick++
+        }
+
+        if (session.isRolling) {
+            carryNanos += elapsed
+            val steps = (carryNanos * STEPS_PER_SECOND / NANOS_PER_SECOND).toInt()
+            carryNanos -= steps * NANOS_PER_SECOND / STEPS_PER_SECOND
+            // If the opponent has already shot again, run this replay fast to catch up.
+            session.advance(if (session.isBehind) steps * CATCH_UP_SPEED else steps)
+            tick++
+        } else {
+            carryNanos = 0L
+            sinceSettledNanos += elapsed
+        }
+
+        // Let the opponent watch the shot being lined up.
+        sinceAimSentNanos += elapsed
+        if (aimDirty && sinceAimSentNanos >= AIM_INTERVAL_NANOS) {
+            val shot = pendingShot()
+            session.aim(strikerX, shot?.vx ?: 0.0, shot?.vy ?: 0.0, pulling)
+            aimDirty = false
+            sinceAimSentNanos = 0L
+        }
+        if (session.remoteAim != null) tick++
+
+        if (transport != null && !session.connected) {
+            offlineNanos += elapsed
+            if (!stalled && offlineNanos > STALLED_AFTER_NANOS) {
+                stalled = true
+                revision++
+            }
+        }
+
+        reportForTests()
+        autoplay()
+    }
+
+    /**
+     * True when the striker slider on the near side of the board should
+     * answer to a finger, or with [far] the one on the far side, which only
+     * exists when two people share the phone.
+     */
+    fun canPlace(far: Boolean): Boolean {
+        if (!session.canShoot()) return false
+        val state = session.state
+        val moverIsNear = state.colourOf(bottomSeat) == state.toMove
+        return moverIsNear != far
+    }
+
+    /** Slide the striker along the baseline towards [x], stopping clear of any coin. */
+    fun moveStriker(x: Double) {
+        if (!session.canShoot()) return
+        strikerX = Rules.nearestStrikerSpot(session.state, session.state.toMove, x)
+        aimDirty = true
+        tick++
+    }
+
+    /** The finger is pulled back from the striker by this much, in board centimetres. */
+    fun pull(dx: Double, dy: Double) {
+        if (!session.canShoot()) return
+        pulling = true
+        pullX = dx
+        pullY = dy
+        aimDirty = true
+        tick++
+    }
+
+    fun cancelPull() {
+        if (!pulling) return
+        pulling = false
+        aimDirty = true
+        tick++
+    }
+
+    /** Let go. Shoots if the pull makes a legal shot, otherwise just relaxes. */
+    fun release() {
+        val shot = pendingShot()
+        pulling = false
+        tick++
+        if (shot == null) {
+            aimDirty = true
+            return
+        }
+        if (session.shoot(shot.strikerX, shot.vx, shot.vy)) {
+            val speed = sqrt(shot.vx * shot.vx + shot.vy * shot.vy)
+            sfx.flick((speed / MAX_SHOT_SPEED).toFloat())
+            if (report) Log.i(TEST_TAG, "shot x=${shot.strikerX} vx=${shot.vx} vy=${shot.vy}")
+        }
+    }
+
+    /** How much of a full pull the finger has drawn, from nought to one. */
+    val pullFraction: Double
+        get() {
+            if (!pulling) return 0.0
+            val length = sqrt(pullX * pullX + pullY * pullY)
+            return ((length - MIN_PULL_CM) / (MAX_PULL_CM - MIN_PULL_CM)).coerceIn(0.0, 1.0)
+        }
+
+    /**
+     * The shot a release would make right now, or null if the pull is too
+     * short or points the wrong way. Pull length sets the speed; the striker
+     * leaves in the direction opposite the pull.
+     *
+     * Speed does not rise evenly with the pull. The first part of the travel
+     * adds it slowly, so a soft shot has room to be judged, and the last part
+     * adds it quickly.
+     */
+    fun pendingShot(): ShotInput? {
+        if (!pulling || !session.canShoot()) return null
+        val length = sqrt(pullX * pullX + pullY * pullY)
+        if (length < MIN_PULL_CM) return null
+        val t = pullFraction
+        val power = t * (SOFT_START + (1.0 - SOFT_START) * t)
+        val speed = MIN_SHOT_SPEED + (MAX_SHOT_SPEED - MIN_SHOT_SPEED) * power
+        val vx = -pullX / length * speed
+        val vy = -pullY / length * speed
+        val state = session.state
+        return if (Rules.isLegalShot(state, state.toMove, strikerX, vx, vy)) ShotInput(strikerX, vx, vy) else null
+    }
+
+    fun requestRematch() {
+        session.requestRematch()
+    }
+
+    override fun onShotStarted(shooter: Int) {
+        pulling = false
+        carryNanos = 0L
+        tick++
+        revision++
+    }
+
+    override fun onShotSettled(summary: ShotSummary) {
+        sinceSettledNanos = 0L
+    }
+
+    override fun onChanged() {
+        if (session.connected && session.synced && !everConnected) everConnected = true
+        if (session.connected) {
+            offlineNanos = 0L
+            stalled = false
+        }
+        val wasMyTurn = myTurn
+        placeStriker()
+        if (myTurn && !wasMyTurn && mode != Mode.LOCAL) turnPulse++
+        save()
+        reportState()
+        tick++
+        revision++
+    }
+
+    private var myTurn = false
+    private var placedForBoard = 0
+    private var placedForTurn = -1
+
+    /** A new turn starts with the striker in the middle of the line; within a turn it stays where it was put. */
+    private fun placeStriker() {
+        myTurn = session.isLocalTurn()
+        if (!myTurn) return
+        val state = session.state
+        val fresh = state.board != placedForBoard || state.turn != placedForTurn
+        placedForBoard = state.board
+        placedForTurn = state.turn
+        strikerX = Rules.nearestStrikerSpot(state, state.toMove, if (fresh) 0.0 else strikerX)
+    }
+
+    private fun save() {
+        val state = session.state
+        // A guest has nothing worth keeping until the host has told it the match.
+        if (mode == Mode.GUEST && state.matchId == 0L) return
+        val peer = if (mode == Mode.HOST) transport?.peerId?.value else null
+        val hash = state.hash()
+        if (hash == savedHash && peer == savedPeer) return
+        savedHash = hash
+        savedPeer = peer
+        store.save(mode, state, invite, peer)
+    }
+
+    override fun onBodiesHit(speed: Double, strikerInvolved: Boolean) = sfx.bodiesHit(speed, strikerInvolved)
+
+    override fun onCushionHit(speed: Double) = sfx.cushionHit(speed)
+
+    override fun onPocketed(body: Int) {
+        sfx.pocketed()
+        val world = session.world ?: return
+        // Draw it sinking at the pocket it fell into.
+        val x = if (world.x[body] < 0.0) -POCKET_CENTRE else POCKET_CENTRE
+        val y = if (world.y[body] < 0.0) -POCKET_CENTRE else POCKET_CENTRE
+        drops.add(Drop(body, x, y, clockNanos))
+    }
+
+    fun dropProgress(drop: Drop): Float = ((clockNanos - drop.startNanos).toFloat() / DROP_NANOS).coerceIn(0f, 1f)
+
+    // Everything below serves the automatic two-device check and is inert in
+    // normal play: it only acts when the app was started with a test script.
+
+    private fun reportForTests() {
+        if (!report) return
+        val ticket = transport?.ticket?.value
+        if (ticket != null && ticket != loggedTicket) {
+            loggedTicket = ticket
+            Log.i(TEST_TAG, "ticket=$ticket")
+        }
+        val status = transport?.status?.value?.toString()
+        if (status != loggedStatus) {
+            loggedStatus = status
+            Log.i(TEST_TAG, "status=$status")
+        }
+        reportState()
+    }
+
+    /** Called on every change, so no settled board is missed however fast the next shot follows. */
+    private fun reportState() {
+        if (!report) return
+        val synced = session.connected && session.synced
+        if (session.isRolling || !synced) {
+            if (!synced) loggedSynced = false
+            return
+        }
+        val state = session.state
+        val hash = state.hash()
+        if (!loggedSynced) {
+            // Said again after every reconnect, so a check can see both sides agree.
+            loggedSynced = true
+            Log.i(TEST_TAG, "synced board=${state.board} turn=${state.turn} hash=$hash")
+        }
+        if (hash != loggedHash) {
+            loggedHash = hash
+            Log.i(
+                TEST_TAG,
+                "state board=${state.board} turn=${state.turn} hash=$hash desyncs=${session.desyncs} " +
+                    "rejected=${session.rejectedShots} over=${state.isOver}",
+            )
+        }
+    }
+
+    private fun autoplay() {
+        val script = test ?: return
+        val state = session.state
+        if (state.isOver) {
+            val ready = session.connected && session.synced && !session.localWantsRematch
+            if (script.rematch && state.board < script.stopBoard && ready) session.requestRematch()
+            return
+        }
+        val wanted = state.board < script.stopBoard || (state.board == script.stopBoard && state.turn < script.stopTurn)
+        if (!wanted || !session.canShoot() || sinceSettledNanos < AUTOPLAY_PAUSE_NANOS) return
+        val shot = Bot.bestShot(state, script.rng, tries = 6)
+        session.shoot(shot.strikerX, shot.vx, shot.vy)
+    }
+
+    companion object {
+        private const val TAG = "Carrom"
+        const val TEST_TAG = "CARROM_TEST"
+
+        /**
+         * Pulling back this far gives full power. A long pull is a long lever:
+         * the same wobble of the finger turns the shot less.
+         */
+        const val MAX_PULL_CM = 24.0
+
+        /** A pull shorter than this is a change of mind, not a shot. */
+        const val MIN_PULL_CM = 1.6
+
+        /** The share of full power the pull would give at its start if speed rose evenly. */
+        private const val SOFT_START = 0.45
+
+        private const val NANOS_PER_SECOND = 1_000_000_000L
+
+        // After a stall, catch up gradually instead of jumping.
+        private const val MAX_FRAME_NANOS = 50_000_000L
+        private const val AIM_INTERVAL_NANOS = 66_000_000L
+        private const val STALLED_AFTER_NANOS = 30L * NANOS_PER_SECOND
+        private const val AUTOPLAY_PAUSE_NANOS = 400_000_000L
+        private const val DROP_NANOS = 220_000_000L
+        private const val CATCH_UP_SPEED = 4
+
+        /** How long the connection is left open after the app leaves the screen. */
+        const val GRACE_MS = 15_000L
+    }
+}
