@@ -65,10 +65,11 @@ class BoardLayout(val size: Size, val flipped: Boolean) {
  * The board with a live match on it. The board itself is one picture, painted
  * once for this size away from the main thread. It is the same seen from
  * either baseline, so it never has to be turned and the lamp stays where it
- * is. The men are ready-made pictures laid over it each frame.
+ * is. The men are ready-made pictures laid over it each frame. Without [aim]
+ * it is only to be watched.
  */
 @Composable
-fun BoardView(controller: GameController, modifier: Modifier = Modifier) {
+fun BoardView(controller: GameController, modifier: Modifier = Modifier, aim: Boolean = true) {
     BoxWithConstraints(
         modifier.aspectRatio(1f).semantics {
             controller.revision
@@ -81,7 +82,7 @@ fun BoardView(controller: GameController, modifier: Modifier = Modifier) {
         // The empty board never changes, so it keeps its own layer and is not
         // repainted while the men move over it.
         Canvas(Modifier.fillMaxSize().graphicsLayer()) { drawBoard(board) }
-        Canvas(Modifier.fillMaxSize().graphicsLayer().aimInput(controller)) {
+        Canvas(Modifier.fillMaxSize().graphicsLayer().then(if (aim) Modifier.aimInput(controller) else Modifier)) {
             controller.tick // redraw on every change
             val layout = BoardLayout(size, controller.flipped)
             controller.boardScale = layout.scale

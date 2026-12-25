@@ -14,10 +14,13 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
+import app.carrom.p2p.audio.Haptics
 import app.carrom.p2p.audio.Sfx
+import app.carrom.p2p.audio.Sound
 import app.carrom.p2p.data.MatchStore
 import app.carrom.p2p.data.Mode
 import app.carrom.p2p.data.SavedMatch
+import app.carrom.p2p.data.Senses
 import carrom.core.match.Bot
 import carrom.core.match.MatchSession
 import carrom.core.match.Rng
@@ -26,6 +29,7 @@ import carrom.core.net.Msg
 import carrom.core.net.Protocol
 import carrom.core.net.Refusal
 import carrom.core.rules.GameState
+import carrom.core.rules.QueenEvent
 import carrom.core.rules.Rules
 import carrom.core.rules.SEAT_GUEST
 import carrom.core.rules.SEAT_HOST
@@ -33,17 +37,18 @@ import carrom.core.rules.ShotSummary
 import carrom.core.sim.BLACK
 import carrom.core.sim.MAX_SHOT_SPEED
 import carrom.core.sim.MIN_SHOT_SPEED
+import carrom.core.sim.NOBODY
 import carrom.core.sim.POCKET_CENTRE
 import carrom.core.sim.STEPS_PER_SECOND
 import carrom.core.sim.STRIKER
 import carrom.core.sim.baselineY
+import carrom.core.sim.ownerOf
 import carrom.core.sim.World
 import carrom.net.IrohTransport
 import carrom.net.Link
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-/** A coin that has just gone down a pocket and is still being drawn sinking. */
 /**
  * The program takes this device's turns, for the automatic two-device check:
  * until board [stopBoard] has had [stopTurn] shots, asking for the next board
@@ -63,7 +68,8 @@ class TestScript(val stopBoard: Int, val stopTurn: Int, seed: Long, val rematch:
 class GameController(
     context: Context,
     val mode: Mode,
-    private val store: MatchStore,
+    /** Where the match is kept between runs of the app, or null for a table that is only there to be watched. */
+    private val store: MatchStore?,
     secretKey: ByteArray,
     resumed: SavedMatch?,
     private val invite: String?,
@@ -74,10 +80,13 @@ class GameController(
     private val report: Boolean = false,
     /** A connection made up for looking at the screens, in place of a real one. */
     link: Link? = null,
+    /** What the player wants to hear and feel. Without it the table is silent and still. */
+    senses: Senses? = null,
 ) : MatchSession.Listener, World.Events {
 
     private val app = context.applicationContext
-    private val sfx = Sfx(app)
+    private val sfx = senses?.let { Sfx(app) { it.sounds } }
+    private val haptics = senses?.let { Haptics(app) { it.touch } }
 
     val transport: Link? = link ?: when (mode) {
         Mode.LOCAL -> null
@@ -145,10 +154,6 @@ class GameController(
     var otherVersionCalled = false
         private set
 
-    /** A buzz is due because the turn just came to the local player. */
-    var turnPulse by mutableIntStateOf(0)
-        private set
-
     /** What is moving on the table apart from the shot itself. */
     val scene = Scene(moving = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f)
 
@@ -160,6 +165,7 @@ class GameController(
 
     private var clockNanos = 0L
     private var sceneBusy = false
+    private var saidAt = -1L
     private var shotFrom: GameState? = null
     private var strikerRestX = 0.0
     private var strikerRestY = 0.0
@@ -313,15 +319,18 @@ class GameController(
         }
         // Not paused first: closing sends what is queued, and pausing would drop it.
         transport?.close()
-        sfx.release()
+        sfx?.release()
     }
 
     /** Everything on the table stands still, so that a shot can be looked at part way. */
     var frozen = false
 
+    /** Something on the table is still moving: the shot, or what follows it. */
+    val busy: Boolean get() = session.isRolling || sceneBusy || scene.flights.isNotEmpty() || scene.strikerLeft() != null
+
     /** Called once per drawn frame with the time since the last one. */
     fun onFrame(elapsedNanos: Long) {
-        sfx.newFrame()
+        sfx?.newFrame()
         if (frozen) return
         val elapsed = elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)
         clockNanos += elapsed
@@ -417,8 +426,9 @@ class GameController(
             return
         }
         if (session.shoot(shot.strikerX, shot.vx, shot.vy)) {
-            val speed = sqrt(shot.vx * shot.vx + shot.vy * shot.vy)
-            sfx.flick((speed / MAX_SHOT_SPEED).toFloat())
+            val power = (sqrt(shot.vx * shot.vx + shot.vy * shot.vy) / MAX_SHOT_SPEED).toFloat()
+            sfx?.flick(power)
+            haptics?.flick(power)
             if (report) Log.i(TEST_TAG, "shot x=${shot.strikerX} vx=${shot.vx} vy=${shot.vy}")
         }
     }
@@ -442,15 +452,7 @@ class GameController(
      */
     fun pendingShot(): ShotInput? {
         if (!pulling || !session.canShoot()) return null
-        val length = sqrt(pullX * pullX + pullY * pullY)
-        if (length < MIN_PULL_CM) return null
-        val t = pullFraction
-        val power = t * (SOFT_START + (1.0 - SOFT_START) * t)
-        val speed = MIN_SHOT_SPEED + (MAX_SHOT_SPEED - MIN_SHOT_SPEED) * power
-        val vx = -pullX / length * speed
-        val vy = -pullY / length * speed
-        val state = session.state
-        return if (Rules.isLegalShot(state, state.toMove, strikerX, vx, vy)) ShotInput(strikerX, vx, vy) else null
+        return shotFor(session.state, strikerX, pullX, pullY)
     }
 
     fun requestRematch() {
@@ -472,7 +474,26 @@ class GameController(
         shotFrom?.let { scene.settled(it, session.state, strikerRestX, strikerRestY, clockNanos) }
         shotFrom = null
         sceneBoard = session.state.board
+        // What the shot came to is said once, by the thing that matters most.
+        val mine = isMine(summary.shooter)
+        val won = summary.winner != NOBODY && isMine(summary.winner)
+        if (summary.winner != NOBODY || summary.foul || summary.queen == QueenEvent.COVERED || summary.queen == QueenEvent.POCKETED) saidAt = clockNanos
+        when {
+            summary.winner != NOBODY -> {
+                sfx?.play(if (won) Sound.WON else Sound.LOST)
+                if (won) haptics?.won()
+            }
+            summary.foul -> {
+                sfx?.play(Sound.FOUL)
+                if (mine) haptics?.foul()
+            }
+            summary.queen == QueenEvent.COVERED -> sfx?.play(Sound.COVER)
+            summary.queen == QueenEvent.POCKETED -> sfx?.play(Sound.QUEEN)
+        }
     }
+
+    /** Whether [colour] is played by someone holding this phone. */
+    private fun isMine(colour: Int): Boolean = session.localSeat.let { it == null || session.state.colourOf(it) == colour }
 
     override fun onPeerSeated() {
         transport?.giveSeat()
@@ -494,7 +515,11 @@ class GameController(
         }
         val wasMyTurn = myTurn
         placeStriker()
-        if (myTurn && !wasMyTurn && mode != Mode.LOCAL) turnPulse++
+        // The turn coming to you is told, unless what the shot came to has just been.
+        if (myTurn && !wasMyTurn && mode != Mode.LOCAL && everConnected && session.state.turn > 0) {
+            if (saidAt != clockNanos) sfx?.play(Sound.TURN)
+            haptics?.turn()
+        }
         save()
         reportState()
         tick++
@@ -524,15 +549,22 @@ class GameController(
         val now = "${state.hash()} $peer ${session.peerLeft} ${session.peerName}"
         if (now == saved) return
         saved = now
-        store.save(SavedMatch(mode, state, invite, peer, session.peerName, session.peerLeft))
+        store?.save(SavedMatch(mode, state, invite, peer, session.peerName, session.peerLeft))
     }
 
-    override fun onBodiesHit(speed: Double, strikerInvolved: Boolean) = sfx.bodiesHit(speed, strikerInvolved)
+    override fun onBodiesHit(speed: Double, strikerInvolved: Boolean) {
+        sfx?.bodiesHit(speed, strikerInvolved)
+    }
 
-    override fun onCushionHit(speed: Double) = sfx.cushionHit(speed)
+    override fun onCushionHit(speed: Double) {
+        sfx?.cushionHit(speed)
+    }
 
     override fun onPocketed(body: Int) {
-        sfx.pocketed()
+        sfx?.pocketed()
+        // A coin of your own going down is felt as well as seen.
+        val shooter = session.shooter
+        if (body != STRIKER && shooter != NOBODY && ownerOf(body) == shooter && isMine(shooter)) haptics?.ownCoin()
         val world = session.world ?: return
         // It goes down the pocket in the corner it reached.
         val x = if (world.x[body] < 0.0) -POCKET_CENTRE else POCKET_CENTRE
@@ -630,5 +662,21 @@ class GameController(
 
         /** How long the connection is left open after the app leaves the screen. */
         const val GRACE_MS = 15_000L
+
+        /**
+         * The shot that letting go makes with the striker at [strikerX] and the
+         * finger pulled back by ([pullX], [pullY]) centimetres, or null if the
+         * pull is too short or points the wrong way.
+         */
+        fun shotFor(state: GameState, strikerX: Double, pullX: Double, pullY: Double): ShotInput? {
+            val length = sqrt(pullX * pullX + pullY * pullY)
+            if (length < MIN_PULL_CM) return null
+            val t = ((length - MIN_PULL_CM) / (MAX_PULL_CM - MIN_PULL_CM)).coerceIn(0.0, 1.0)
+            val power = t * (SOFT_START + (1.0 - SOFT_START) * t)
+            val speed = MIN_SHOT_SPEED + (MAX_SHOT_SPEED - MIN_SHOT_SPEED) * power
+            val vx = -pullX / length * speed
+            val vy = -pullY / length * speed
+            return if (Rules.isLegalShot(state, state.toMove, strikerX, vx, vy)) ShotInput(strikerX, vx, vy) else null
+        }
     }
 }

@@ -40,7 +40,7 @@ class Flight(val body: Int, val from: Place, val to: Place, val start: Long, val
  *
  * Times are in nanoseconds on whatever clock the caller keeps.
  */
-class Scene(private val moving: Boolean) {
+class Scene(val moving: Boolean) {
     val flights = ArrayList<Flight>()
 
     /** Where each man went down during the shot now being played. */

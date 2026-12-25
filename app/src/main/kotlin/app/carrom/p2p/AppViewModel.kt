@@ -12,8 +12,10 @@ import app.carrom.p2p.data.MatchStore
 import app.carrom.p2p.data.Mode
 import app.carrom.p2p.data.SavedMatch
 import app.carrom.p2p.data.SelfCheck
+import app.carrom.p2p.data.Senses
 import app.carrom.p2p.data.Updater
 import app.carrom.p2p.game.GameController
+import app.carrom.p2p.game.Lesson
 import app.carrom.p2p.game.TestScript
 import carrom.net.IrohTransport
 
@@ -31,11 +33,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val updater = Updater(app, viewModelScope)
     val selfCheck = SelfCheck(app, viewModelScope)
+    val senses = Senses(app)
 
     var screen by mutableStateOf(Screen.HOME)
         private set
 
     var controller by mutableStateOf<GameController?>(null)
+        private set
+
+    /** For the pictures taken of every screen: the lesson that How to play opens at. */
+    var lessonFirst by mutableStateOf<Lesson?>(null)
         private set
 
     /** An invite that was opened while another game was on the table. */
@@ -58,8 +65,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Put a ready-made table, or none, on a screen: for looking at the screens, never in play. */
-    fun present(table: GameController?, target: Screen) {
+    fun present(table: GameController?, target: Screen, lesson: Lesson? = null) {
         if (!TESTING) return
+        lessonFirst = lesson
         controller?.close()
         controller = table
         naming = false
@@ -181,6 +189,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             name = identity.name ?: if (TESTING && test != null) "Tester" else "",
             test = test,
             report = TESTING,
+            senses = senses,
         )
         controller = next
         screen = Screen.GAME

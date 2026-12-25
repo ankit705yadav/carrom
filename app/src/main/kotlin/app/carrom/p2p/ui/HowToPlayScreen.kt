@@ -1,5 +1,19 @@
 package app.carrom.p2p.ui
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import app.carrom.p2p.game.Lesson
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -40,8 +54,12 @@ private val Sections = listOf(
         "If one of you taps Leave, the other is told, and the one who created the game can let somebody else take the seat.",
 )
 
+/** The rule that each part has a board for. */
+private val Shown = mapOf("Shooting" to Lesson.SHOT, "Turns" to Lesson.AGAIN, "The queen" to Lesson.QUEEN, "Fouls" to Lesson.FOUL)
+
+/** The screen opens at the top, or with [first] in view. */
 @Composable
-fun HowToPlayScreen(onBack: () -> Unit) {
+fun HowToPlayScreen(onBack: () -> Unit, first: Lesson? = null) {
     Column(
         Modifier
             .fillMaxSize()
@@ -52,13 +70,39 @@ fun HowToPlayScreen(onBack: () -> Unit) {
     ) {
         LinkButton("Back", onBack)
         Spacer(Modifier.height(12.dp))
-        Text("How to play", style = Type.Heading, color = Ink.Ivory)
+        Text("How to play", style = Type.Heading, color = Ink.Ivory, modifier = Modifier.semantics { heading() })
+        Spacer(Modifier.height(6.dp))
+        Text("Each board below plays its rule once. Tap one to see it again.", style = Type.Body, color = Ink.Quiet)
         for ((title, text) in Sections) {
             Spacer(Modifier.height(24.dp))
-            Text(title, style = Type.Name, color = Ink.Marigold)
+            Text(title, style = Type.Name, color = Ink.Marigold, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.height(6.dp))
             Text(text, style = Type.Body, color = Ink.Ivory)
+            Shown[title]?.let { lesson ->
+                Spacer(Modifier.height(14.dp))
+                // Taken out to the edges of the screen, since a board wants all the width there is.
+                val here = remember { BringIntoViewRequester() }
+                if (lesson == first) LaunchedEffect(Unit) { here.bringIntoView() }
+                Column(Modifier.fillMaxWidth().layoutWider(18.dp).bringIntoViewRequester(here), horizontalAlignment = Alignment.CenterHorizontally) {
+                    LessonView(lesson)
+                    Text(
+                        lesson.says,
+                        style = Type.Small,
+                        color = Ink.Quiet,
+                        textAlign = TextAlign.Center,
+                        // Said once, by the board above it.
+                        modifier = Modifier.widthIn(max = 380.dp).padding(horizontal = 18.dp, vertical = 6.dp).clearAndSetSemantics { },
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** Lets what it holds run [by] past each side of the column it is in. */
+private fun Modifier.layoutWider(by: Dp): Modifier = layout { measurable, constraints ->
+    val extra = by.roundToPx() * 2
+    val placeable = measurable.measure(constraints.copy(minWidth = constraints.minWidth + extra, maxWidth = constraints.maxWidth + extra))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
 }

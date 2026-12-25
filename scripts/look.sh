@@ -22,7 +22,7 @@ PKG=app.carrom.p2p
 BUILD=${BUILD:-debug}
 OUT=${1:?where to put the pictures}; shift
 STATES=("$@")
-[ $# -gt 0 ] || STATES=(home name join howto settings update updating updatefail lobby lobbyother joining full ended differ
+[ $# -gt 0 ] || STATES=(home name join howto learn1 learn2 learn3 learn4 settings update updating updatefail lobby lobbyother joining full ended differ
     break mid aim soft roll carry foul queen theirs away left free won lost again ask pass passfar names
     mid@small pass@small home@small lobby@small mid@text130 names@text200 home@text200 settings@text200 mid@tablet pass@tablet home@tablet)
 SERIAL=${SERIAL:-$(timeout 10 "$ADB_BIN" devices | awk 'NR>1 && $2=="device" {print $1}' | head -1)}
@@ -66,6 +66,8 @@ for s in "${STATES[@]}"; do
     case $state in ask) sleep 1.5; adb shell "uiautomator dump /sdcard/look.xml >/dev/null; cat /sdcard/look.xml; rm /sdcard/look.xml" | tr '>' '\n' |
             grep -E '="Leave"' | grep -o 'bounds="[^"]*"' | tail -1 | grep -o '[0-9]*' | paste -sd' ' |
             awk '{print int(($1+$3)/2), int(($2+$4)/2)}' | { read -r x y && adb shell input tap "$x" "$y"; } ;; esac
+    # A lesson is looked at when it has finished playing.
+    case $state in learn*) sleep 7 ;; esac
     sleep "${WAIT:-3}"
     adb exec-out screencap -p > "$OUT/$s.png"
 done

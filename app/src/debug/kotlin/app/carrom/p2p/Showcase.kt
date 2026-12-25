@@ -9,6 +9,7 @@ import app.carrom.p2p.data.Release
 import app.carrom.p2p.data.SavedMatch
 import app.carrom.p2p.data.Update
 import app.carrom.p2p.game.GameController
+import app.carrom.p2p.game.Lesson
 import carrom.core.match.Bot
 import carrom.core.match.MatchSession
 import carrom.core.match.Rng
@@ -80,6 +81,7 @@ object Showcase {
             "name" -> model.present(null, Screen.HOME).also { model.changeName() }
             "join" -> model.present(null, Screen.JOIN)
             "howto" -> model.present(null, Screen.HOW_TO_PLAY)
+            "learn1", "learn2", "learn3", "learn4" -> model.present(null, Screen.HOW_TO_PLAY, Lesson.entries[name.last() - '1'])
             "settings" -> model.present(null, Screen.SETTINGS)
             else -> model.present(table(context.applicationContext, name) ?: return false, Screen.GAME)
         }

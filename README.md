@@ -80,6 +80,10 @@ answers as every other, by trying 500 fixed shots.
 
 In pass and play each player has a slider on their own side of the board.
 
+**How to play**, on the first screen, has the rules, with four small boards
+that each play one of them: a break, a coin of your own, the queen and her
+cover, and a foul. **Settings** turns the sounds and the buzzing off.
+
 ## What "no servers" means here
 
 Shots travel from one phone to the other, encrypted end to end, using
@@ -211,6 +215,33 @@ To see a change to the painters without installing anything:
 scripts/icon.sh                                               # repaints the icon and puts it in place
 ```
 
+### What is heard and felt
+
+Two coins meeting is a recording: four clicks of chips struck together, from
+Casino Audio by [Kenney](https://kenney.nl), who gives his work to the public
+domain (`licenses/Kenney-Casino-Audio-CC0.txt`). Each was cut to begin at the
+click. They are played louder and a little higher for a harder hit, and
+lower when the striker is one of the two, since it is three times the
+weight.
+
+Everything else is worked out, in `app/src/main/kotlin/app/carrom/p2p/audio/Synth.kt`,
+from what the thing is made of: a coin against the frame, a coin over the
+lip of a pocket and into the net, the flick of the nail, and a few notes on
+wooden bars for the queen, a foul, your turn and the end of a board. The
+notes keep to five that have no half step between them, so any that sound
+together agree. A break makes dozens of contacts in a few frames, and only
+the first three of a frame are played.
+
+`Haptics.kt` is the hand's share: a tick when the striker is let go, firmer
+for a harder shot, a soft one when a coin of your own goes down, two for a
+foul, and one when the turn comes to you.
+
+The sounds can be listened to without the app:
+
+```
+./gradlew :app:testDebugUnitTest --tests '*SynthTest*' --rerun   # leaves WAVs in app/build/sound
+```
+
 ### Changing the physics
 
 How the board behaves is set by a handful of numbers in
@@ -239,7 +270,7 @@ agrees with what the simulation then does.
 
 ```
 ./gradlew :core:test                       # physics, rules and protocol, on this computer
-./gradlew :app:testDebugUnitTest           # touch, motion, colours, and that what is painted is true
+./gradlew :app:testDebugUnitTest           # touch, motion, colours, sounds, lessons, and that what is painted is true
 ./gradlew :app:connectedDebugAndroidTest   # the same 500 shots, on an attached device
 scripts/two-device-test.sh                 # a real network game; see the top of the script
 scripts/look.sh OUT_DIR                    # every screen in every state, on one sheet
@@ -253,6 +284,10 @@ scripts/look.sh OUT_DIR                    # every screen in every state, on one
 - **`:app:connectedDebugAndroidTest`** runs those same 500 shots on a phone or
   emulator and expects the same value. Run it on each new kind of device,
   ARM phones above all, since this is what network play rests on.
+- **`:app:testDebugUnitTest`** also measures every made sound (`SynthTest`:
+  none clicks, clips, leans or is cut off, and the tune keeps to its scale)
+  and plays each lesson of How to play through the real rules
+  (`LessonTest`), so a lesson cannot show something a game would not do.
 - **`scripts/two-device-test.sh`** plays a game over the real network between
   two devices, or between one device and the terminal player, and checks the
   boards match after every shot, through a spell in the background, and
@@ -313,4 +348,5 @@ rest.
 
 ## Licence
 
-MIT. See `LICENSE`.
+MIT. See `LICENSE`. The typeface and the recordings keep their own, in
+`licenses/`.

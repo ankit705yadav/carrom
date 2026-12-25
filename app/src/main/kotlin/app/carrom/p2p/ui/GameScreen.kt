@@ -1,6 +1,5 @@
 package app.carrom.p2p.ui
 
-import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -101,10 +100,6 @@ fun GameScreen(
     DisposableEffect(view) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
-    }
-    val pulse = controller.turnPulse
-    LaunchedEffect(pulse) {
-        if (pulse > 0) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
     }
 
     val transport = controller.transport
@@ -267,7 +262,7 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
  * carried from one to the other. Nothing here is watched: it is read while
  * drawing.
  */
-private class Stage {
+internal class Stage {
     var origin = Offset.Zero
     var board = Rect.Zero
 
@@ -278,7 +273,7 @@ private class Stage {
 
 /** The men in the air between the board and the trays, drawn over everything. */
 @Composable
-private fun Carried(controller: GameController, stage: Stage, modifier: Modifier) {
+internal fun Carried(controller: GameController, stage: Stage, modifier: Modifier) {
     val kit by rememberKit(controller.boardScale)
     Canvas(modifier.onGloballyPositioned { stage.origin = it.positionInRoot() }) {
         controller.tick
@@ -336,7 +331,7 @@ private fun friendFirst(controller: GameController): String = controller.session
  * lying in a tray, and their score for the session.
  */
 @Composable
-private fun Tray(controller: GameController, stage: Stage, seat: Int, name: String, compact: Boolean, turned: Boolean = false) {
+internal fun Tray(controller: GameController, stage: Stage, seat: Int, name: String, compact: Boolean, turned: Boolean = false) {
     controller.revision
     val state = controller.session.state
     val colour = state.colourOf(seat)

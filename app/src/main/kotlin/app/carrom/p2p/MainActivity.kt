@@ -104,11 +104,11 @@ private fun App(model: AppViewModel, onShare: (String) -> Unit, onCopy: (String)
         }
         Screen.HOW_TO_PLAY -> {
             BackHandler { model.show(Screen.HOME) }
-            HowToPlayScreen(onBack = { model.show(Screen.HOME) })
+            HowToPlayScreen(onBack = { model.show(Screen.HOME) }, first = model.lessonFirst)
         }
         Screen.SETTINGS -> {
             BackHandler { model.show(Screen.HOME) }
-            SettingsScreen(model.name, model.updater, model.selfCheck, onName = model::changeName, onBack = { model.show(Screen.HOME) })
+            SettingsScreen(model.name, model.updater, model.selfCheck, model.senses, onName = model::changeName, onBack = { model.show(Screen.HOME) })
         }
         // Keyed, so that a panel left open in one game is not open in the next.
         Screen.GAME -> if (controller != null) key(controller) {

@@ -20,10 +20,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.carrom.p2p.data.SelfCheck
+import app.carrom.p2p.data.Senses
 import app.carrom.p2p.data.Updater
 
 @Composable
-fun SettingsScreen(name: String?, updater: Updater, selfCheck: SelfCheck, onName: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(name: String?, updater: Updater, selfCheck: SelfCheck, senses: Senses, onName: () -> Unit, onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
@@ -43,6 +44,19 @@ fun SettingsScreen(name: String?, updater: Updater, selfCheck: SelfCheck, onName
             else "You play as $name. Your friend sees it on their side of the table.",
         ) {
             LinkButton(if (name == null) "Set your name" else "Change your name", onName)
+        }
+
+        Part(
+            "Sound and touch",
+            when {
+                senses.sounds && senses.touch -> "You hear the game, and feel a tick in your hand when you shoot."
+                senses.sounds -> "You hear the game. The phone does not buzz."
+                senses.touch -> "The game is silent. You feel a tick in your hand when you shoot."
+                else -> "The game is silent and the phone does not buzz."
+            },
+        ) {
+            LinkButton(if (senses.sounds) "Turn sounds off" else "Turn sounds on", onClick = { senses.chooseSounds(!senses.sounds) })
+            LinkButton(if (senses.touch) "Turn buzzing off" else "Turn buzzing on", onClick = { senses.chooseTouch(!senses.touch) })
         }
 
         Part(
