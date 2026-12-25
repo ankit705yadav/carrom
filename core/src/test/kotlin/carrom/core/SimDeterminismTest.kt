@@ -82,7 +82,7 @@ class SimDeterminismTest {
             }
         }
         val mean = totalSteps.toDouble() / shots / STEPS_PER_SECOND
-        assertTrue("shots take $mean s on average to settle", mean in 1.3..2.5)
+        assertTrue("shots take $mean s on average to settle", mean in 1.5..3.5)
         assertTrue("a shot took ${longest.toDouble() / STEPS_PER_SECOND} s to settle", longest < 6 * STEPS_PER_SECOND)
         println(
             "shotsSettleCleanly: $shots shots, mean ${"%.2f".format(totalSteps.toDouble() / shots / STEPS_PER_SECOND)}s, " +

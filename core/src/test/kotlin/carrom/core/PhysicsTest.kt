@@ -6,6 +6,7 @@ import carrom.core.rules.Rules
 import carrom.core.sim.BODY_COUNT
 import carrom.core.sim.COIN_COUNT
 import carrom.core.sim.COIN_RADIUS
+import carrom.core.sim.DRAG
 import carrom.core.sim.FRICTION
 import carrom.core.sim.DT
 import carrom.core.sim.HALF_BOARD
@@ -49,7 +50,7 @@ class PhysicsTest {
     private fun degrees(radians: Double) = radians * 180.0 / Math.PI
 
     @Test
-    fun aFullPowerStrikerCrossesTheBoardAboutThreeAndAHalfTimes() {
+    fun aFullPowerStrikerCrossesTheBoardAboutTwoAndAHalfTimes() {
         val w = board()
         w.launch(WHITE, 0.0, 0.0, MAX_SHOT_SPEED)
         var path = 0.0
@@ -61,7 +62,7 @@ class PhysicsTest {
         } while (moving)
         val crossings = path / (2.0 * (HALF_BOARD - STRIKER_RADIUS))
         println("crossings at full power: ${"%.2f".format(crossings)}")
-        assertTrue("a full-power striker crossed the board $crossings times", crossings in 3.3..3.8)
+        assertTrue("a full-power striker crossed the board $crossings times", crossings in 2.2..2.7)
     }
 
     /** The angle, from straight out of the cushion, that a striker leaves at after arriving at [arriving]. */
@@ -83,11 +84,11 @@ class PhysicsTest {
         println(report)
         for (arriving in listOf(20.0, 30.0, 45.0, 60.0, 70.0)) {
             val leaving = bounceAngle(arriving)
-            // A glancing hit has little grip to straighten it, so it runs a little wide.
-            val allowed = if (arriving <= 45.0) 3.0 else 5.0
+            // A shallow hit grips the rail for as much as it can, and comes off a little steeper.
+            val allowed = 7.0
             assertTrue("arriving at $arriving° left at $leaving°", abs(leaving - arriving) <= allowed)
         }
-        assertTrue(bounceAngle(45.0) in 42.0..47.0)
+        assertTrue(bounceAngle(45.0) in 40.0..44.0)
     }
 
     /**
@@ -122,7 +123,7 @@ class PhysicsTest {
         var worst = 0.0
         var total = 0.0
         var count = 0
-        var speed = 150.0
+        var speed = 90.0
         while (speed <= MAX_SHOT_SPEED) {
             var offset = -3.4
             while (offset <= 3.4) {
@@ -213,7 +214,7 @@ class PhysicsTest {
                 val bx = w.vx[STRIKER]
                 val by = w.vy[STRIKER]
                 val rolling = w.step()
-                arrivingSpeed = sqrt(bx * bx + by * by) - FRICTION * DT
+                arrivingSpeed = sqrt(bx * bx + by * by).let { it - (FRICTION + DRAG * it) * DT }
                 for (i in 0 until COIN_COUNT) {
                     if (w.vx[i] != 0.0 || w.vy[i] != 0.0) {
                         struck = i
@@ -221,6 +222,11 @@ class PhysicsTest {
                     }
                 }
                 if (seen == Preview.NOTHING && !w.live[STRIKER]) seen = Preview.POCKET
+                if (seen == Preview.NOTHING && w.vx[STRIKER] == 0.0 && w.vy[STRIKER] == 0.0) {
+                    // A soft shot that ran out of speed before touching anything.
+                    clear = false
+                    break
+                }
                 if (seen == Preview.NOTHING) {
                     val turned = bx * w.vy[STRIKER] - by * w.vx[STRIKER]
                     val ahead = bx * w.vx[STRIKER] + by * w.vy[STRIKER]
@@ -283,7 +289,7 @@ class PhysicsTest {
             if (coins.vy[1] != 0.0) {
                 // Sliding friction took its bit from the moving coin during the step.
                 assertEquals(0.0, coins.vx[0] + coins.vx[1], 1e-9)
-                assertEquals(beforeY, coins.vy[0] + coins.vy[1], FRICTION * DT * 1.01)
+                assertEquals(beforeY, coins.vy[0] + coins.vy[1], (FRICTION + DRAG * 300.0) * DT * 1.01)
             }
         }
 
@@ -295,7 +301,7 @@ class PhysicsTest {
             assertTrue(w.step())
             if (w.vy[0] != 0.0) {
                 assertEquals(0.0, w.vx[STRIKER] * STRIKER_MASS + w.vx[0], 1e-9)
-                assertEquals(beforeY, w.vy[STRIKER] * STRIKER_MASS + w.vy[0], FRICTION * DT * STRIKER_MASS * 1.01)
+                assertEquals(beforeY, w.vy[STRIKER] * STRIKER_MASS + w.vy[0], (FRICTION + DRAG * 300.0) * DT * STRIKER_MASS * 1.01)
             }
         }
     }

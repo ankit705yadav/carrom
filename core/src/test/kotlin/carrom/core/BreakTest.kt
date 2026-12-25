@@ -45,7 +45,7 @@ class BreakTest {
         }
         println("break: ${"%.2f".format(world.steps.toDouble() / STEPS_PER_SECOND)}s, $moved of $COIN_COUNT coins moved, $atCushion reached a cushion or pocket, furthest ${"%.1f".format(spread)} cm from centre, ${world.pocketedCount} pocketed")
         assertTrue("only $moved coins moved", moved == COIN_COUNT)
-        assertTrue("only $atCushion coins reached a cushion", atCushion >= 4)
+        assertTrue("only $atCushion coins reached a cushion", atCushion >= 2)
         assertTrue("coins only reached $spread cm", spread > 15.0)
     }
 }

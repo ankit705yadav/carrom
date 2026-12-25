@@ -17,7 +17,7 @@ object DeterminismCheck {
      * or the rules change on purpose, run the unit test and copy the new value
      * here from its failure message.
      */
-    const val GOLDEN = -1027675718464036686L
+    const val GOLDEN = -3293577429770605758L
 
     /**
      * Play [shots] random shots, starting a new board whenever one ends, and

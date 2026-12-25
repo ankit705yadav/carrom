@@ -288,19 +288,19 @@ class RulesTest {
     @Test
     fun onlyForwardShotsWithinTheSpeedLimitByThePlayerToMoveAreLegal() {
         val s = Rules.newMatch(1L)
-        assertTrue(Rules.isLegalShot(s, WHITE, 0.0, 0.0, 300.0))
-        assertTrue(Rules.isLegalShot(s, WHITE, -15.0, 200.0, 100.0))
-        assertFalse("backwards", Rules.isLegalShot(s, WHITE, 0.0, 0.0, -300.0))
-        assertFalse("sideways only", Rules.isLegalShot(s, WHITE, 0.0, 300.0, 0.0))
+        assertTrue(Rules.isLegalShot(s, WHITE, 0.0, 0.0, 150.0))
+        assertTrue(Rules.isLegalShot(s, WHITE, -15.0, 120.0, 100.0))
+        assertFalse("backwards", Rules.isLegalShot(s, WHITE, 0.0, 0.0, -150.0))
+        assertFalse("sideways only", Rules.isLegalShot(s, WHITE, 0.0, 150.0, 0.0))
         assertFalse("too fast", Rules.isLegalShot(s, WHITE, 0.0, 0.0, MAX_SHOT_SPEED * 1.01))
         assertFalse("too slow", Rules.isLegalShot(s, WHITE, 0.0, 0.0, 1.0))
-        assertFalse("off the baseline", Rules.isLegalShot(s, WHITE, 30.0, 0.0, 300.0))
-        assertFalse("not black's turn", Rules.isLegalShot(s, BLACK, 0.0, 0.0, -300.0))
-        assertFalse("not a number", Rules.isLegalShot(s, WHITE, 0.0, Double.NaN, 300.0))
+        assertFalse("off the baseline", Rules.isLegalShot(s, WHITE, 30.0, 0.0, 150.0))
+        assertFalse("not black's turn", Rules.isLegalShot(s, BLACK, 0.0, 0.0, -150.0))
+        assertFalse("not a number", Rules.isLegalShot(s, WHITE, 0.0, Double.NaN, 150.0))
 
         shot(s)
-        assertTrue("black shoots the other way", Rules.isLegalShot(s, BLACK, 0.0, 0.0, -300.0))
-        assertFalse(Rules.isLegalShot(s, BLACK, 0.0, 0.0, 300.0))
+        assertTrue("black shoots the other way", Rules.isLegalShot(s, BLACK, 0.0, 0.0, -150.0))
+        assertFalse(Rules.isLegalShot(s, BLACK, 0.0, 0.0, 150.0))
     }
 
     @Test
@@ -309,7 +309,7 @@ class RulesTest {
         s.x[w0] = 5.0
         s.y[w0] = baselineY(WHITE)
         assertFalse(Rules.strikerFits(s, WHITE, 5.0))
-        assertFalse(Rules.isLegalShot(s, WHITE, 5.0, 0.0, 300.0))
+        assertFalse(Rules.isLegalShot(s, WHITE, 5.0, 0.0, 150.0))
         val spot = Rules.nearestStrikerSpot(s, WHITE, 5.0)
         assertTrue(Rules.strikerFits(s, WHITE, spot))
         assertTrue("moved only as far as needed", Math.abs(spot - 5.0) < 4.0)

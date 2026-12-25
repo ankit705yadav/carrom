@@ -96,13 +96,13 @@ class World {
         steps++
 
         // Friction, then movement.
-        val drop = FRICTION * DT
         for (i in 0 until BODY_COUNT) {
             if (!live[i]) continue
             val ux = vx[i]
             val uy = vy[i]
             if (ux == 0.0 && uy == 0.0) continue
             val speed = sqrt(ux * ux + uy * uy)
+            val drop = (FRICTION + DRAG * speed) * DT
             if (speed <= drop) {
                 vx[i] = 0.0
                 vy[i] = 0.0

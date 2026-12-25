@@ -131,7 +131,7 @@ class ProtocolTest {
         t.connect()
         // The guest is black and it is white's turn.
         val s = t.host.state
-        val outOfTurn = Msg.Shot(s.board, s.turn, 0.0.toRawBits(), 0.0.toRawBits(), (-300.0).toRawBits())
+        val outOfTurn = Msg.Shot(s.board, s.turn, 0.0.toRawBits(), 0.0.toRawBits(), (-150.0).toRawBits())
         t.host.onMessage(Protocol.encode(outOfTurn))
         assertEquals(1, t.host.rejectedShots)
         assertFalse(t.host.isRolling)
@@ -143,7 +143,7 @@ class ProtocolTest {
         assertFalse(t.guest.isRolling)
 
         // A stale turn number.
-        val stale = Msg.Shot(s.board, s.turn + 3, 0.0.toRawBits(), 0.0.toRawBits(), 300.0.toRawBits())
+        val stale = Msg.Shot(s.board, s.turn + 3, 0.0.toRawBits(), 0.0.toRawBits(), 150.0.toRawBits())
         t.guest.onMessage(Protocol.encode(stale))
         assertEquals(2, t.guest.rejectedShots)
     }
@@ -262,19 +262,19 @@ class ProtocolTest {
         val t = Table()
         t.connect()
         assertNull(t.guest.remoteAim)
-        t.host.aim(4.5, 30.0, 250.0, pulling = true)
+        t.host.aim(4.5, 30.0, 140.0, pulling = true)
         t.link.pump()
         val aim = assertNotNullAnd(t.guest.remoteAim)
         assertEquals(4.5, aim.strikerX, 0.0)
-        assertEquals(250.0, aim.vy, 0.0)
+        assertEquals(140.0, aim.vy, 0.0)
         assertTrue(aim.pulling)
 
         // Aiming out of turn is not sent at all.
-        t.guest.aim(1.0, 0.0, -200.0, pulling = true)
+        t.guest.aim(1.0, 0.0, -120.0, pulling = true)
         t.link.pump()
         assertNull(t.host.remoteAim)
 
-        assertTrue(t.host.shoot(4.5, 30.0, 250.0))
+        assertTrue(t.host.shoot(4.5, 30.0, 140.0))
         t.link.pump()
         assertNull("cleared when the shot starts", t.guest.remoteAim)
     }
@@ -393,7 +393,7 @@ class ProtocolTest {
         assertEquals(0L, guest.state.matchId)
 
         // A shot sent regardless is turned away.
-        guest.onMessage(Protocol.encode(Msg.Shot(1, 0, 0.0.toRawBits(), 0.0.toRawBits(), 200.0.toRawBits())))
+        guest.onMessage(Protocol.encode(Msg.Shot(1, 0, 0.0.toRawBits(), 0.0.toRawBits(), 120.0.toRawBits())))
         assertFalse(guest.isRolling)
 
         // The flag goes with the connection, ready for a matching device.

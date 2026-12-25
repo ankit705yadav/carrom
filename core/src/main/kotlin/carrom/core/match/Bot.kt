@@ -74,7 +74,7 @@ object Bot {
             dx = rng.nextDouble() * 2.0 - 1.0
             dy = forward * (0.15 + rng.nextDouble())
         }
-        return towards(sx, dx, dy, forward, 150.0 + rng.nextDouble() * 300.0)
+        return towards(sx, dx, dy, forward, 60.0 + rng.nextDouble() * 110.0)
     }
 
     /**
@@ -136,7 +136,7 @@ object Bot {
         val dx = ghostX - sx
         val dy = ghostY - sy
         if (dy * forward <= 0.5) return null
-        return towards(sx, dx, dy, forward, 220.0 + rng.nextDouble() * 230.0)
+        return towards(sx, dx, dy, forward, 90.0 + rng.nextDouble() * 80.0)
     }
 
     private fun towards(sx: Double, dx: Double, dy: Double, forward: Double, speed: Double): ShotInput {

@@ -43,17 +43,22 @@ const val DT = 1.0 / STEPS_PER_SECOND
  * differently. Two devices on different versions would disagree about every
  * shot, so they refuse to play each other.
  */
-const val SIM_VERSION = 2
+const val SIM_VERSION = 3
 
-/** Sliding deceleration on a powdered board, cm/s². */
-const val FRICTION = 90.0
+/**
+ * How a moving body slows: by [FRICTION] cm/s² however fast it is going, plus
+ * [DRAG] times its speed. The second part bites hardest on a fresh shot and
+ * fades as the body slows, so things leave briskly and then drift to a stop.
+ */
+const val FRICTION = 22.0
+const val DRAG = 0.55
 const val COIN_RESTITUTION = 0.85
 
 /** How much of its speed into a cushion a body keeps coming back out. */
-const val CUSHION_RESTITUTION = 0.68
+const val CUSHION_RESTITUTION = 0.93
 
 /** Grip between a body's rim and the cushion, which slows it along the rail as it bounces. */
-const val CUSHION_FRICTION = 0.20
+const val CUSHION_FRICTION = 0.09
 
 /**
  * The most of its speed along the rail that a bounce can take from a body.
@@ -62,8 +67,8 @@ const val CUSHION_FRICTION = 0.20
  */
 const val CUSHION_ROLL = 1.0 / 3.0
 
-const val MIN_SHOT_SPEED = 40.0
-const val MAX_SHOT_SPEED = 450.0
+const val MIN_SHOT_SPEED = 20.0
+const val MAX_SHOT_SPEED = 170.0
 
 /** A shot is forced to rest after this long, as a guard against endless loops. */
 const val MAX_SHOT_STEPS = STEPS_PER_SECOND * 30

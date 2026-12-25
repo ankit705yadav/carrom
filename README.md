@@ -160,7 +160,7 @@ about every shot, so when you make one:
 3. install the new build on both phones.
 
 `PhysicsTest` holds the board to numbers a player would recognise: a
-full-power striker crosses the board about three and a half times, a coin
+full-power striker crosses the board about two and a half times, a coin
 comes off a cushion near the angle it arrived at, a struck coin leaves along
 the line between the two centres at the moment they touch, and the aim line
 agrees with what the simulation then does.
