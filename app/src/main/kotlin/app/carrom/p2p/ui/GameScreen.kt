@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -36,19 +39,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.carrom.p2p.data.Mode
+import app.carrom.p2p.game.BoardLayout
 import app.carrom.p2p.game.BoardView
 import app.carrom.p2p.game.GameController
 import app.carrom.p2p.game.GameLoop
+import app.carrom.p2p.game.Place
+import app.carrom.p2p.game.Scene
 import app.carrom.p2p.game.StrikerSlider
+import app.carrom.p2p.look.ease
+import app.carrom.p2p.look.man
+import app.carrom.p2p.look.rememberKit
 import carrom.core.rules.GameState
 import carrom.core.rules.QUEEN_COVERED
 import carrom.core.rules.QUEEN_PENDING
@@ -56,9 +72,15 @@ import carrom.core.rules.QueenEvent
 import carrom.core.rules.SEAT_HOST
 import carrom.core.rules.ShotSummary
 import carrom.core.sim.COINS_PER_SIDE
+import carrom.core.sim.COIN_COUNT
+import carrom.core.sim.COIN_RADIUS
+import carrom.core.sim.QUEEN
 import carrom.core.sim.WHITE
+import carrom.core.sim.ownerOf
 import carrom.net.IrohTransport
 import carrom.net.IrohTransport.Status
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlinx.coroutines.flow.MutableStateFlow
 
 @Composable
@@ -104,7 +126,7 @@ fun GameScreen(
     val leave = { if (joining || (controller.mode == Mode.GUEST && session.peerLeft)) onLeave() else confirmLeave = true }
     BackHandler { leave() }
 
-    Box(Modifier.fillMaxSize().background(Ink.Cloth).safeDrawingPadding()) {
+    Box(Modifier.fillMaxSize().felt().safeDrawingPadding()) {
         when {
             controller.inLobby -> Lobby(controller, status, ticket, onShare, onCopy, onClose = leave)
             differ -> DifferentVersions(version, newer, onClose = leave)
@@ -154,61 +176,145 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
     val bottom = controller.bottomSeat
     val top = 1 - bottom
     var details by rememberSaveable { mutableStateOf(false) }
+    val stage = remember { Stage() }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // On a short screen everything round the board gives up a little height to it.
         val compact = maxHeight < 720.dp
-        Column(Modifier.fillMaxSize()) {
+        // On a wide one the board takes the height, and the rest goes beside it.
+        val wide = maxWidth > maxHeight * 1.15f
+        val bar: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 LinkButton("Leave", onLeave)
                 Spacer(Modifier.weight(1f))
-                Text("Board ${state.board}", style = Type.Small, color = Ink.Quiet)
+                Text("Board ${state.board}", style = Type.Label, color = Ink.Quiet)
                 if (!local) {
                     Spacer(Modifier.width(14.dp))
                     Text(
                         text = connectionWord(controller, status),
-                        style = Type.Small,
+                        style = Type.Label,
                         color = if (session.connected) Ink.Quiet else Ink.Marigold,
-                        modifier = Modifier.clickable { details = !details }.padding(vertical = 14.dp),
+                        modifier = Modifier.clickable { details = !details }.padding(vertical = 12.dp),
                     )
                 }
             }
             if (details && !local) Details(controller, status)
-
-            Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
-                // With one phone between two people, the far player reads from the far side.
-                Tray(controller, top, name = nameOf(controller, top), compact, modifier = if (local) Modifier.rotate(180f) else Modifier)
-                // Each player places the striker from their own side of the board.
-                if (local) StrikerSlider(controller, far = true, compact = compact, modifier = Modifier.padding(horizontal = 14.dp))
-
-                Box(
-                    Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BoardView(controller)
-                    when {
-                        state.isOver -> BoardOver(controller, onLeave, onShare)
-                        local -> Unit
-                        session.peerLeft -> Left(controller, onLeave)
-                        controller.seatFree -> SeatFree(controller, onShare)
-                        !session.connected -> Away(controller, status)
+        }
+        val board: @Composable (Modifier) -> Unit = { modifier ->
+            Box(modifier, contentAlignment = Alignment.Center) {
+                BoardView(controller, Modifier.onGloballyPositioned { stage.board = it.boundsInRoot() })
+                when {
+                    state.isOver -> BoardOver(controller, onLeave, onShare)
+                    local -> Unit
+                    session.peerLeft -> Left(controller, onLeave)
+                    controller.seatFree -> SeatFree(controller, onShare)
+                    !session.connected -> Away(controller, status)
+                }
+            }
+        }
+        val words: @Composable () -> Unit = {
+            Text(
+                text = notice(controller),
+                style = Type.Small,
+                color = Ink.Ivory,
+                maxLines = if (wide) 6 else 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .padding(horizontal = 24.dp, vertical = if (compact) 2.dp else 4.dp),
+            )
+        }
+        if (wide) {
+            Row(Modifier.fillMaxSize()) {
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+                    Column {
+                        bar()
+                        Tray(controller, stage, top, nameOf(controller, top), compact = true, turned = local)
+                        if (local) StrikerSlider(controller, far = true, compact = true, modifier = Modifier.padding(horizontal = 14.dp))
+                    }
+                    Column {
+                        words()
+                        StrikerSlider(controller, compact = true, modifier = Modifier.padding(horizontal = 14.dp))
+                        Tray(controller, stage, bottom, nameOf(controller, bottom), compact = true)
+                        Spacer(Modifier.height(6.dp))
                     }
                 }
-
-                StrikerSlider(controller, compact = compact, modifier = Modifier.padding(horizontal = 14.dp))
-                Tray(controller, bottom, name = nameOf(controller, bottom), compact)
-                Text(
-                    text = notice(controller),
-                    style = Type.Small,
-                    color = Ink.Ivory,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .padding(horizontal = 24.dp, vertical = if (compact) 2.dp else 6.dp),
-                )
+                board(Modifier.fillMaxHeight().aspectRatio(1f).padding(4.dp))
             }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                bar()
+                // What height the board does not need is shared out between the things round it.
+                Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.SpaceEvenly) {
+                    Tray(controller, stage, top, nameOf(controller, top), compact, turned = local)
+                    // Each player places the striker from their own side of the board.
+                    if (local) StrikerSlider(controller, far = true, compact = compact, modifier = Modifier.padding(horizontal = 14.dp))
+                    board(Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 2.dp))
+                    StrikerSlider(controller, compact = compact, modifier = Modifier.padding(horizontal = 14.dp))
+                    Tray(controller, stage, bottom, nameOf(controller, bottom), compact)
+                    words()
+                }
+            }
+        }
+        Carried(controller, stage, Modifier.fillMaxSize())
+    }
+}
+
+/**
+ * Where the board and the trays are on the screen, so that a man can be
+ * carried from one to the other. Nothing here is watched: it is read while
+ * drawing.
+ */
+private class Stage {
+    var origin = Offset.Zero
+    var board = Rect.Zero
+
+    /** By seat: the middle of each place in the tray, and how big a man lies there. */
+    val slots = arrayOfNulls<List<Offset>>(2)
+    val radius = FloatArray(2)
+}
+
+/** The men in the air between the board and the trays, drawn over everything. */
+@Composable
+private fun Carried(controller: GameController, stage: Stage, modifier: Modifier) {
+    val kit by rememberKit(controller.boardScale)
+    Canvas(modifier.onGloballyPositioned { stage.origin = it.positionInRoot() }) {
+        controller.tick
+        val men = kit ?: return@Canvas
+        val scene = controller.scene
+        if (scene.flights.isEmpty() || stage.board.isEmpty) return@Canvas
+        val state = controller.session.state
+        val layout = BoardLayout(stage.board.size, controller.flipped)
+        val now = controller.clock
+
+        fun at(place: Place): Offset? = when (place) {
+            is Place.OnBoard -> stage.board.topLeft - stage.origin + layout.at(place.x, place.y)
+            is Place.InTray -> stage.slots[state.seatOf(place.colour)]?.getOrNull(place.slot)?.minus(stage.origin)
+        }
+        fun size(place: Place): Float = when (place) {
+            is Place.OnBoard -> men.coin
+            is Place.InTray -> stage.radius[state.seatOf(place.colour)]
+        }
+        for (flight in scene.flights) {
+            if (flight.sinks) continue
+            val raw = flight.progress(now)
+            // One coming out of a pocket is not seen until it starts.
+            if (raw <= 0f && flight.from is Place.OnBoard) continue
+            val from = at(flight.from) ?: continue
+            val to = at(flight.to) ?: continue
+            val t = ease(raw)
+            val lift = sin(t * PI.toFloat())
+            val radius = size(flight.from) + (size(flight.to) - size(flight.from)) * t
+            man(
+                men,
+                flight.body,
+                Offset(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t - lift * men.coin * 0.5f),
+                scale = radius / men.coin * (1f + 0.16f * lift),
+                alpha = if (flight.from is Place.OnBoard) (raw * 6f).coerceAtMost(1f) else 1f,
+                lifted = lift,
+            )
         }
     }
 }
@@ -226,11 +332,11 @@ private fun friend(controller: GameController): String = controller.session.peer
 private fun friendFirst(controller: GameController): String = controller.session.peerName.ifEmpty { "Your opponent" }
 
 /**
- * One player's side of the table: who they are, the coins they have pocketed
- * lined up in a tray, and their score for the session.
+ * One player's side of the table: who they are, the men they have pocketed
+ * lying in a tray, and their score for the session.
  */
 @Composable
-private fun Tray(controller: GameController, seat: Int, name: String, compact: Boolean, modifier: Modifier = Modifier) {
+private fun Tray(controller: GameController, stage: Stage, seat: Int, name: String, compact: Boolean, turned: Boolean = false) {
     controller.revision
     val state = controller.session.state
     val colour = state.colourOf(seat)
@@ -242,64 +348,96 @@ private fun Tray(controller: GameController, seat: Int, name: String, compact: B
     val line = when {
         state.isOver -> if (state.winner == colour) "Won this board" else ""
         state.due[colour] > 0 -> "Owes ${state.due[colour]} ${if (state.due[colour] == 1) "coin" else "coins"}"
-        queenHeld && !queenSafe -> "Must cover the queen"
+        queenHeld && !queenSafe -> "Cover the queen"
         toPlay -> "To play"
         else -> ""
     }
+    // With one phone between two people the far player reads from the far
+    // side. Only the words turn to face them: the tray and the men in it are
+    // things on the table, under the same lamp as everything else.
+    val facing = if (turned) Modifier.rotate(180f) else Modifier
+    // Larger text gets more of the tray, and the men make do with less.
+    val roomy = LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
+    val bar: @Composable () -> Unit = {
+        Box(
+            Modifier
+                .padding(horizontal = 5.dp)
+                .width(5.dp)
+                .height(if (compact) 34.dp else 44.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(if (toPlay) Ink.Marigold else Color.Transparent),
+        )
+    }
+    val who: @Composable () -> Unit = {
+        Column(facing.widthIn(min = 84.dp, max = 128.dp * roomy).padding(horizontal = 4.dp, vertical = if (compact) 4.dp else 8.dp)) {
+            Text(name, style = Type.Name, color = if (toPlay) Ink.Marigold else Ink.Ivory, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(line.ifEmpty { "Plays $colourWord" }, style = Type.Small, color = Ink.Quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    val score: @Composable () -> Unit = {
+        Text(
+            state.points[seat].toString(),
+            style = Type.Score,
+            color = Ink.Ivory,
+            textAlign = TextAlign.End,
+            modifier = facing.padding(horizontal = 12.dp).widthIn(min = 26.dp).padding(top = 4.dp),
+        )
+    }
     Row(
-        modifier
+        Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (toPlay) Ink.ClothLift else Ink.ClothDeep)
+            .lacquer(16.dp, lifted = toPlay)
             .semantics(mergeDescendants = true) {
                 contentDescription = "$name, $colourWord, $down of $COINS_PER_SIDE coins pocketed, " +
                     "${state.points[seat]} points. $line"
-            }
-            .padding(start = 0.dp, end = 16.dp),
+            },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(6.dp).height(if (compact) 48.dp else 60.dp).background(if (toPlay) Ink.Marigold else Color.Transparent))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.width(96.dp)) {
-            Text(name, style = Type.Name, color = if (toPlay) Ink.Marigold else Ink.Ivory, maxLines = 1)
-            Text(line.ifEmpty { "Plays $colourWord" }, style = Type.Small, color = Ink.Quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Canvas(Modifier.weight(1f).height(if (compact) 32.dp else 40.dp)) {
-            val slots = COINS_PER_SIDE + 1
-            val step = size.width / slots
-            val r = minOf(step * 0.42f, size.height * 0.42f)
-            val face = if (colour == WHITE) Ink.Ivory else Ink.Charcoal
-            val groove = if (colour == WHITE) Ink.IvoryShade else Ink.CharcoalLift
-            for (i in 0 until COINS_PER_SIDE) {
-                val c = Offset(step * (i + 0.5f), size.height / 2f)
-                if (i < down) {
-                    drawCircle(face, r, c)
-                    drawCircle(groove, r * 0.58f, c, style = Stroke(r * 0.16f))
-                    // Black on a dark strip needs an edge to be seen at all.
-                    if (colour != WHITE) drawCircle(Ink.Quiet, r, c, style = Stroke(r * 0.12f))
+        if (turned) score() else { bar(); who() }
+        BoxWithConstraints(Modifier.weight(1f).height(if (compact) 34.dp else 42.dp)) {
+            val places = COINS_PER_SIDE + 1
+            val step = constraints.maxWidth.toFloat() / places
+            val r = minOf(step * 0.46f, constraints.maxHeight * 0.40f)
+            val kit by rememberKit(r / COIN_RADIUS.toFloat())
+            // Each player's men line up from their own left.
+            fun along(i: Int, width: Float) = if (turned) width - step * (i + 0.5f) else step * (i + 0.5f)
+            Canvas(
+                Modifier.fillMaxSize().hollow().onGloballyPositioned { here ->
+                    stage.slots[seat] = List(places) { here.localToRoot(Offset(along(it, here.size.width.toFloat()), here.size.height / 2f)) }
+                    stage.radius[seat] = r
+                },
+            ) {
+                controller.tick // a place fills when its man lands
+                val men = kit ?: return@Canvas
+                val scene = controller.scene
+                fun place(i: Int) = Offset(along(i, size.width), size.height / 2f)
+                fun empty(at: Offset, mark: Color) {
+                    drawCircle(Ink.Shade.copy(alpha = 0.45f), r * 0.80f, at)
+                    drawCircle(mark, r * 0.80f, at, style = Stroke(r * 0.10f))
+                }
+                for (i in 0 until COINS_PER_SIDE) {
+                    if (i < down && !scene.awaited(colour, i)) man(men, if (colour == WHITE) A_WHITE else A_BLACK, place(i))
+                    else empty(place(i), Ink.PlumLift.copy(alpha = 0.55f))
+                }
+                // The last place is the queen's.
+                val q = place(places - 1)
+                if (queenHeld && !scene.awaited(colour, Scene.QUEEN_SLOT)) {
+                    man(men, QUEEN, q)
+                    // Until she is covered she can still go back.
+                    if (!queenSafe) drawCircle(Ink.Marigold, r * 1.16f, q, style = Stroke(r * 0.14f))
                 } else {
-                    drawCircle(Ink.Quiet.copy(alpha = 0.35f), r * 0.9f, c, style = Stroke(r * 0.14f))
+                    empty(q, Ink.Lac.copy(alpha = 0.75f))
                 }
-            }
-            // The last slot is the queen's.
-            val q = Offset(step * (slots - 0.5f), size.height / 2f)
-            when {
-                queenSafe -> {
-                    drawCircle(Ink.Lac, r, q)
-                    drawCircle(Color(0xFF8E1630), r * 0.62f, q, style = Stroke(r * 0.16f))
-                }
-                queenHeld -> {
-                    drawCircle(Ink.Lac.copy(alpha = 0.35f), r, q)
-                    drawCircle(Ink.Lac, r, q, style = Stroke(r * 0.2f))
-                }
-                else -> drawCircle(Ink.Lac.copy(alpha = 0.5f), r * 0.9f, q, style = Stroke(r * 0.14f))
             }
         }
-        Spacer(Modifier.width(12.dp))
-        Text(state.points[seat].toString(), style = Type.Score, color = Ink.Ivory, textAlign = TextAlign.End, modifier = Modifier.width(36.dp))
+        if (turned) { who(); bar() } else score()
     }
 }
+
+/** Any man of each colour, to draw one by. */
+private val A_WHITE = (0 until COIN_COUNT).first { it != QUEEN && ownerOf(it) == WHITE }
+private val A_BLACK = (0 until COIN_COUNT).first { it != QUEEN && ownerOf(it) != WHITE }
 
 /** One or two plain sentences about what just happened and what to do now. */
 private fun notice(controller: GameController): String {
@@ -349,8 +487,7 @@ private fun Panel(content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth(0.84f)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Ink.Plum.copy(alpha = 0.96f))
+            .lacquer(20.dp, lifted = true)
             .padding(horizontal = 22.dp, vertical = 20.dp),
     ) { content() }
 }

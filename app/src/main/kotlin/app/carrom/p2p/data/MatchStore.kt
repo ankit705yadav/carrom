@@ -30,8 +30,8 @@ class SavedMatch(
  * a shot then comes back to the board its opponent also holds.
  */
 @SuppressLint("ApplySharedPref")
-class MatchStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("match", Context.MODE_PRIVATE)
+class MatchStore(context: Context, file: String = "match") {
+    private val prefs = context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
 
     fun save(match: SavedMatch) {
         prefs.edit()

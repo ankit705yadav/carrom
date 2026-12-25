@@ -57,6 +57,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         store.load()?.let { begin(it.mode, it, it.invite, null) }
     }
 
+    /** Put a ready-made table, or none, on a screen: for looking at the screens, never in play. */
+    fun present(table: GameController?, target: Screen) {
+        if (!TESTING) return
+        controller?.close()
+        controller = table
+        naming = false
+        screen = target
+        if (visible) table?.foreground()
+    }
+
     fun show(target: Screen) {
         screen = if (target == Screen.GAME && controller == null) Screen.HOME else target
     }

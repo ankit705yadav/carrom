@@ -1,0 +1,9 @@
+<resources>
+    <!-- From Android 12 the system shows the icon while the app starts. It gets the table to lie on. -->
+    <style name="Theme.Carrom" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/cloth</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">@color/cloth</item>
+    </style>
+</resources>

@@ -40,7 +40,7 @@ fun JoinScreen(onJoin: (String) -> String?, onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Ink.Cloth)
+            .felt()
             .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 20.dp),

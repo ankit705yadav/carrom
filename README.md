@@ -1,7 +1,15 @@
+<img src="docs/icon.png" width="96" alt="">
+
 # Carrom P2P
 
 Two-player carrom for Android. Two friends anywhere on the internet play each
 other phone to phone. There is no account, no backend and nothing to host.
+
+<p>
+<img src="docs/home.jpg" width="250" alt="The first screen: a racked board, and Create game, Join game and Pass and play">
+<img src="docs/aim.jpg" width="250" alt="A game against a friend, with a shot being lined up">
+<img src="docs/pass.jpg" width="250" alt="Two players sharing one phone, each with a slider on their own side">
+</p>
 
 - **Create game** makes an invite you send through any chat app.
 - **Join game** takes the invite your friend sent.
@@ -156,7 +164,7 @@ The application ID is `app.carrom.p2p`. To change it, edit `namespace` and
 |---|---|
 | `core` | Plain Kotlin, no Android. The physics, the rules, the messages, and the turn-by-turn flow of a match. |
 | `net` | The connection between two players, on top of iroh. Plain Kotlin, so it runs on a computer too. |
-| `app` | The Android app: screens, drawing, touch, sound, storage. |
+| `app` | The Android app: screens, painting, touch, sound, storage. |
 | `peer` | A player with no screen that runs in a terminal, for testing network play. |
 
 Only the shot crosses the network: where the striker was and the velocity it
@@ -167,6 +175,41 @@ multiplication, division and square root, which every processor computes
 identically. After each shot the shooter sends the settled board with a hash
 of it; if the other phone's board ever differs it takes the shooter's, and
 counts a repair. In testing the count has stayed at zero.
+
+### How it is painted
+
+There are no pictures in the app apart from its icon, and that is made by
+the same code. The board, the men, the table and the icon are worked out
+pixel by pixel in `app/src/main/kotlin/app/carrom/p2p/look/`: every pixel is
+given a colour, a height and a shine, and then one lamp, up and to the left,
+is put over the lot. The slopes, the shadows and the glint are what make the
+frame look lacquered and the pockets look deep; nothing is drawn to look
+raised. The board is painted once for the size of the screen, away from the
+main thread, and kept; while a shot rolls only the men are redrawn.
+
+| File | What it paints |
+|---|---|
+| `Surface.kt` | the planes, the lamp, the shadows |
+| `BoardPainter.kt` | the frame, the birch, the pockets and the markings, from the rules' own measurements |
+| `Coins.kt` | white, black, the queen, the striker, their shadows, and the felt |
+| `Dyes.kt` | the one list of colours |
+| `Studio.kt` | makes the pictures off the main thread and keeps them |
+
+`game/Scene.kt` is what moves besides the shot: a man dropping into a pocket
+and going on to its tray, men coming back after a foul, the striker
+returning to the line. None of it holds up play, and a phone with animations
+turned off shows none of it.
+
+Headings are set in [Teko](https://fonts.google.com/specimen/Teko), which is
+shipped with the app under the SIL Open Font License
+(`licenses/Teko-OFL.txt`).
+
+To see a change to the painters without installing anything:
+
+```
+./gradlew :app:testDebugUnitTest --tests '*Proofs*' --rerun   # leaves PNGs in app/build/look
+scripts/icon.sh                                               # repaints the icon and puts it in place
+```
 
 ### Changing the physics
 
@@ -196,9 +239,10 @@ agrees with what the simulation then does.
 
 ```
 ./gradlew :core:test                       # physics, rules and protocol, on this computer
-./gradlew :app:testDebugUnitTest           # which finger position a shot is taken from
+./gradlew :app:testDebugUnitTest           # touch, motion, colours, and that what is painted is true
 ./gradlew :app:connectedDebugAndroidTest   # the same 500 shots, on an attached device
 scripts/two-device-test.sh                 # a real network game; see the top of the script
+scripts/look.sh OUT_DIR                    # every screen in every state, on one sheet
 ```
 
 - **`:core:test`** plays 500 seeded shots twice and compares every board, and
@@ -215,6 +259,17 @@ scripts/two-device-test.sh                 # a real network game; see the top of
   after the app is killed and restarted. It then checks that each side knows
   the other's name, that a third player is turned away, that leaving is
   heard, and that a new player can take a freed seat.
+
+- **`:app:testDebugUnitTest`** includes `BoardTruthTest`, which looks at the
+  finished picture of the board and checks that the pockets, cushions and
+  baselines are where the simulation has them, and `PaletteTest`, which
+  holds words to a contrast of 4.5 to 1 and marks to 3 to 1 and keeps the
+  four kinds of men apart for people who see colour differently.
+- **`scripts/look.sh`** opens the app stopped at about thirty chosen moments
+  (aiming, a shot part way, a foul, a friend away, a board won) and
+  photographs each, also on a small phone, on a tablet and with large text.
+  The moments are staged in `app/src/debug/kotlin/app/carrom/p2p/Showcase.kt`
+  with a second player in the same process, so no network is needed.
 
 Debug and shrunk builds accept launch options that make the app play by
 itself, which is what the script uses:

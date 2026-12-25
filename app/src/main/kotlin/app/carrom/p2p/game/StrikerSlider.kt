@@ -6,11 +6,16 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -18,9 +23,13 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
+import app.carrom.p2p.look.BoardPlan
+import app.carrom.p2p.look.man
+import app.carrom.p2p.look.rememberKit
 import app.carrom.p2p.ui.Ink
 import carrom.core.sim.BASELINE_HALF_LENGTH
-import carrom.core.sim.HALF_BOARD
+import carrom.core.sim.STRIKER
+import carrom.core.sim.STRIKER_RADIUS
 import kotlin.math.abs
 
 /**
@@ -43,6 +52,8 @@ fun StrikerSlider(controller: GameController, far: Boolean = false, compact: Boo
     val sign = if (controller.flipped) -1.0 else 1.0
     // Out of use, the thumb waits in the middle, where the next turn starts.
     val fraction = if (active) fractionOf(controller.strikerX, sign) else 0.5f
+    val thumbPx = with(LocalDensity.current) { THUMB_DP.dp.toPx() }
+    val kit by rememberKit(thumbPx / (2f * STRIKER_RADIUS.toFloat()))
 
     Canvas(
         modifier
@@ -82,7 +93,8 @@ fun StrikerSlider(controller: GameController, far: Boolean = false, compact: Boo
                     // slider up or down it is pulling back for a shot instead,
                     // from the spot where it left.
                     val leave = PULL_START_DP.dp.toPx()
-                    val perCm = (size.width + 2f * OUTSIDE_DP.dp.toPx()) / BOARD_SPAN_CM
+                    // A pull from here is as long, finger for finger, as one made on the board.
+                    val perCm = if (controller.boardScale > 0f) controller.boardScale else (size.width + 2f * OUTSIDE_DP.dp.toPx()) / BoardPlan.SPAN_CM.toFloat()
                     val skid = SKID_DP.dp.toPx()
                     var trail: Trail? = null
                     var fromX = 0f
@@ -135,30 +147,53 @@ fun StrikerSlider(controller: GameController, far: Boolean = false, compact: Boo
         val left = inset
         val right = size.width - inset
         val mid = size.height / 2f
-        val dim = if (active) 1f else 0.4f
+        val dim = if (active) 1f else 0.45f
+        controller.tick // the pull, while a shot is being made from here
 
-        // The rails, heavier on the outside as on the board.
-        val gapY = 5.dp.toPx()
-        val rail = Ink.Quiet.copy(alpha = 0.75f * dim)
-        drawLine(rail, Offset(left, mid + gapY), Offset(right, mid + gapY), 2.dp.toPx(), StrokeCap.Round)
-        drawLine(rail, Offset(left, mid - gapY), Offset(right, mid - gapY), 1.dp.toPx(), StrokeCap.Round)
+        // The rail: a groove in the felt with a brass rod lying in it.
+        val groove = 9.dp.toPx()
+        drawLine(Ink.Shade.copy(alpha = 0.60f), Offset(left, mid), Offset(right, mid), groove, StrokeCap.Round)
+        drawLine(Ink.Ivory.copy(alpha = 0.10f), Offset(left, mid + groove / 2), Offset(right, mid + groove / 2), 1.dp.toPx(), StrokeCap.Round)
+        val rod = 3.dp.toPx()
+        drawLine(
+            Brush.verticalGradient(listOf(Ink.Ivory, Ink.Brass, Ink.MarigoldDeep), mid - rod / 2, mid + rod / 2),
+            Offset(left, mid),
+            Offset(right, mid),
+            rod,
+            StrokeCap.Round,
+            alpha = dim,
+        )
         // A notch at the middle of the line.
-        drawLine(rail, Offset(size.width / 2f, mid - gapY), Offset(size.width / 2f, mid + gapY), 1.dp.toPx())
+        drawLine(Ink.Brass.copy(alpha = dim), Offset(size.width / 2f, mid - groove * 0.9f), Offset(size.width / 2f, mid + groove * 0.9f), 1.5.dp.toPx(), StrokeCap.Round)
 
-        // The dots that close each end.
-        val dot = 8.dp.toPx()
+        // The red spots that close each end, as on the board.
+        val dot = 7.dp.toPx()
         for (x in listOf(left, right)) {
-            drawCircle(Ink.Cloth, dot, Offset(x, mid))
-            drawCircle(Ink.Lac.copy(alpha = dim), dot * 0.6f, Offset(x, mid))
-            drawCircle(rail, dot, Offset(x, mid), style = Stroke(2.dp.toPx()))
+            drawCircle(Ink.Shade.copy(alpha = 0.5f), dot * 1.15f, Offset(x + dot * 0.12f, mid + dot * 0.16f))
+            drawCircle(Brush.linearGradient(listOf(Ink.Ivory, Ink.Brass, Ink.MarigoldDeep), Offset(x - dot, mid - dot), Offset(x + dot, mid + dot)), dot, Offset(x, mid), alpha = dim)
+            drawCircle(Ink.Lac.copy(alpha = dim), dot * 0.58f, Offset(x, mid))
         }
 
         val at = Offset(left + (right - left) * fraction, mid)
-        if (active) {
+        if (active && !controller.pulling) {
             // The same soft ring the striker wears on the board: this is yours to move.
-            drawCircle(Ink.Marigold.copy(alpha = 0.35f), thumb * 1.28f, at, style = Stroke(2.dp.toPx()))
+            drawCircle(Ink.Marigold.copy(alpha = 0.45f), thumb * 1.30f, at, style = Stroke(2.dp.toPx()))
         }
-        drawStriker(at, thumb, alpha = if (active) 1f else 0.35f)
+        kit?.let { man(it, STRIKER, at, alpha = if (active) 1f else 0.40f) }
+        if (active && controller.pulling) {
+            // The pull shows here too: a ring that fills as the shot gets harder.
+            val power = controller.pullFraction.toFloat()
+            val ring = thumb * 1.34f
+            drawArc(
+                color = lerp(Ink.Marigold, Ink.Lac, power),
+                startAngle = -90f,
+                sweepAngle = 360f * power,
+                useCenter = false,
+                topLeft = at - Offset(ring, ring),
+                size = Size(ring * 2, ring * 2),
+                style = Stroke(3.dp.toPx(), cap = StrokeCap.Round),
+            )
+        }
     }
 }
 
@@ -175,9 +210,6 @@ private const val PULL_START_DP = 22
 
 /** The padding the game screen puts either side of the slider, which the board above it does not have. */
 private const val OUTSIDE_DP = 14
-
-/** The board with its frame, edge to edge, which is as wide as the slider and its padding. */
-private const val BOARD_SPAN_CM = 2.0 * (HALF_BOARD + FRAME_CM)
 
 /** Room left beyond the thumb at each end of its travel. */
 private const val EDGE_DP = 6

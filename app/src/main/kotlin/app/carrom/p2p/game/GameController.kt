@@ -6,9 +6,11 @@ import android.net.Network
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
@@ -33,14 +35,15 @@ import carrom.core.sim.MAX_SHOT_SPEED
 import carrom.core.sim.MIN_SHOT_SPEED
 import carrom.core.sim.POCKET_CENTRE
 import carrom.core.sim.STEPS_PER_SECOND
+import carrom.core.sim.STRIKER
+import carrom.core.sim.baselineY
 import carrom.core.sim.World
 import carrom.net.IrohTransport
+import carrom.net.Link
 import kotlin.math.sqrt
 import kotlin.random.Random
 
 /** A coin that has just gone down a pocket and is still being drawn sinking. */
-class Drop(val body: Int, val x: Double, val y: Double, val startNanos: Long)
-
 /**
  * The program takes this device's turns, for the automatic two-device check:
  * until board [stopBoard] has had [stopTurn] shots, asking for the next board
@@ -69,12 +72,14 @@ class GameController(
     private val test: TestScript? = null,
     /** Write turn numbers and board hashes to the log, for the automatic checks. */
     private val report: Boolean = false,
+    /** A connection made up for looking at the screens, in place of a real one. */
+    link: Link? = null,
 ) : MatchSession.Listener, World.Events {
 
     private val app = context.applicationContext
     private val sfx = Sfx(app)
 
-    val transport: IrohTransport? = when (mode) {
+    val transport: Link? = link ?: when (mode) {
         Mode.LOCAL -> null
         Mode.HOST -> IrohTransport(
             IrohTransport.Config(
@@ -144,10 +149,21 @@ class GameController(
     var turnPulse by mutableIntStateOf(0)
         private set
 
-    /** Coins sinking into pockets right now. */
-    val drops = ArrayList<Drop>()
+    /** What is moving on the table apart from the shot itself. */
+    val scene = Scene(moving = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f)
+
+    /** The time the scene runs on: nanoseconds of drawn frames. */
+    val clock: Long get() = clockNanos
+
+    /** Pixels to a centimetre on the board as it is drawn now, told by the board for whoever lays things out beside it. */
+    var boardScale by mutableFloatStateOf(0f)
 
     private var clockNanos = 0L
+    private var sceneBusy = false
+    private var shotFrom: GameState? = null
+    private var strikerRestX = 0.0
+    private var strikerRestY = 0.0
+    private var sceneBoard = 0
     private var carryNanos = 0L
     private var offlineNanos = 0L
     private var sinceAimSentNanos = 0L
@@ -300,15 +316,19 @@ class GameController(
         sfx.release()
     }
 
+    /** Everything on the table stands still, so that a shot can be looked at part way. */
+    var frozen = false
+
     /** Called once per drawn frame with the time since the last one. */
     fun onFrame(elapsedNanos: Long) {
         sfx.newFrame()
+        if (frozen) return
         val elapsed = elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)
         clockNanos += elapsed
-        if (drops.isNotEmpty()) {
-            drops.removeAll { clockNanos - it.startNanos >= DROP_NANOS }
-            tick++
-        }
+        val busy = scene.step(clockNanos)
+        // Once more after the last arrival, to draw things where they came to rest.
+        if (busy || sceneBusy) tick++
+        sceneBusy = busy
 
         if (session.isRolling) {
             carryNanos += elapsed
@@ -316,6 +336,12 @@ class GameController(
             carryNanos -= steps * NANOS_PER_SECOND / STEPS_PER_SECOND
             // If the opponent has already shot again, run this replay fast to catch up.
             session.advance(if (session.isBehind) steps * CATCH_UP_SPEED else steps)
+            session.world?.let {
+                if (it.live[STRIKER]) {
+                    strikerRestX = it.x[STRIKER]
+                    strikerRestY = it.y[STRIKER]
+                }
+            }
             tick++
         } else {
             carryNanos = 0L
@@ -432,6 +458,9 @@ class GameController(
     }
 
     override fun onShotStarted(shooter: Int) {
+        shotFrom = session.state
+        strikerRestX = strikerX
+        strikerRestY = baselineY(shooter)
         pulling = false
         carryNanos = 0L
         tick++
@@ -440,6 +469,9 @@ class GameController(
 
     override fun onShotSettled(summary: ShotSummary) {
         sinceSettledNanos = 0L
+        shotFrom?.let { scene.settled(it, session.state, strikerRestX, strikerRestY, clockNanos) }
+        shotFrom = null
+        sceneBoard = session.state.board
     }
 
     override fun onPeerSeated() {
@@ -455,6 +487,11 @@ class GameController(
             stalled = false
         }
         if (givenUp) letGo.run()
+        // A new board, or one put right from the other phone, has nothing in the air.
+        if (session.state.board != sceneBoard) {
+            sceneBoard = session.state.board
+            scene.clear()
+        }
         val wasMyTurn = myTurn
         placeStriker()
         if (myTurn && !wasMyTurn && mode != Mode.LOCAL) turnPulse++
@@ -497,13 +534,11 @@ class GameController(
     override fun onPocketed(body: Int) {
         sfx.pocketed()
         val world = session.world ?: return
-        // Draw it sinking at the pocket it fell into.
+        // It goes down the pocket in the corner it reached.
         val x = if (world.x[body] < 0.0) -POCKET_CENTRE else POCKET_CENTRE
         val y = if (world.y[body] < 0.0) -POCKET_CENTRE else POCKET_CENTRE
-        drops.add(Drop(body, x, y, clockNanos))
+        scene.sank(body, world.x[body], world.y[body], x, y, clockNanos)
     }
-
-    fun dropProgress(drop: Drop): Float = ((clockNanos - drop.startNanos).toFloat() / DROP_NANOS).coerceIn(0f, 1f)
 
     // Everything below serves the automatic two-device check and is inert in
     // normal play: it only acts when the app was started with a test script.
@@ -591,7 +626,6 @@ class GameController(
         private const val AIM_INTERVAL_NANOS = 66_000_000L
         private const val STALLED_AFTER_NANOS = 30L * NANOS_PER_SECOND
         private const val AUTOPLAY_PAUSE_NANOS = 400_000_000L
-        private const val DROP_NANOS = 220_000_000L
         private const val CATCH_UP_SPEED = 4
 
         /** How long the connection is left open after the app leaves the screen. */

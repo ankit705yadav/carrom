@@ -35,8 +35,8 @@ android {
         targetSdk = 36
         // `-PasVersion=0.2.9` builds this same code calling itself an older
         // version, to watch it find and fetch the real one.
-        versionCode = if (asVersion != null) 1 else 3
-        versionName = asVersion ?: "0.3.0"
+        versionCode = if (asVersion != null) 1 else 4
+        versionName = asVersion ?: "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Leave out the processor types no supported device has.
         if (!splitAbis) ndk { abiFilters += phones }

@@ -61,6 +61,8 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(intent: Intent?) {
         intent ?: return
+        // adb shell am start -n app.carrom.p2p/.MainActivity --es show NAME: see scripts/look.sh.
+        if (TESTING && intent.getStringExtra("show")?.let { Showcase.open(model, this, it) } == true) return
         val test = if (TESTING) intent.getStringExtra("test") else null
         if (test != null) {
             // adb shell am start -n app.carrom.p2p/.MainActivity --es test host --ei shots 10 --el seed 7

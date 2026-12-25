@@ -49,7 +49,7 @@ class IrohTransport(
     /** Where listener callbacks run, for example the main thread. Everything but [close] is called from there too. */
     private val callbacks: Executor,
     private val log: (String) -> Unit = {},
-) : Transport {
+) : Link {
 
     enum class Role { HOST, JOIN }
 
@@ -82,17 +82,17 @@ class IrohTransport(
     }
 
     private val _status = MutableStateFlow<Status>(Status.Idle)
-    val status: StateFlow<Status> = _status
+    override val status: StateFlow<Status> = _status
 
     private val _ticket = MutableStateFlow<String?>(null)
 
     /** Host only: the invite to share, available once the endpoint is online. */
-    val ticket: StateFlow<String?> = _ticket
+    override val ticket: StateFlow<String?> = _ticket
 
     private val _seat = MutableStateFlow(config.seat)
 
     /** Host only: the endpoint ID of the player who holds the other seat, or null while it is free. */
-    val seat: StateFlow<String?> = _seat
+    override val seat: StateFlow<String?> = _seat
 
     override var listener: Transport.Listener? = null
 
@@ -139,7 +139,7 @@ class IrohTransport(
      * usable. Android tears sockets down in the background, so the app calls
      * this when it leaves the foreground and [connect] when it returns.
      */
-    fun pause() {
+    override fun pause() {
         synchronized(controlLock) {
             if (closed) return
             runJob?.cancel()
@@ -148,7 +148,7 @@ class IrohTransport(
     }
 
     /** Tell iroh the device changed networks. Android does not tell native code. */
-    fun networkChanged() {
+    override fun networkChanged() {
         val ep = endpoint ?: return
         scope.launch {
             try {
@@ -168,14 +168,14 @@ class IrohTransport(
     }
 
     /** Host only: the device on the line now is the other player, and only it is let in from here on. */
-    fun giveSeat() {
+    override fun giveSeat() {
         val peer = told?.peer ?: return
         if (_seat.value != peer) log("the seat goes to $peer")
         _seat.value = peer
     }
 
     /** Host only: let somebody else take the other seat. Whoever is on the line is hung up on. */
-    fun freeSeat() {
+    override fun freeSeat() {
         _seat.value = null
         told?.line?.finish()
     }
