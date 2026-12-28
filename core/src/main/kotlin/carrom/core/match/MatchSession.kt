@@ -19,7 +19,8 @@ import carrom.core.sim.World
 
 /**
  * One device's view of a match: the settled board, the shot in motion if
- * there is one, and the conversation with the other device.
+ * there is one, and the conversation with the other device. What the players
+ * themselves say to each other is in [talk].
  *
  * Only the shot crosses the network. The shooter simulates at once; the other
  * device checks the shot is legal, runs the same simulation, and compares its
@@ -47,6 +48,10 @@ class MatchSession(
     /** The other player's name and whether they had left, when a saved game is taken up again. */
     peerName: String = "",
     peerLeft: Boolean = false,
+    /** What this build can do beyond playing. Only ever less than all of it in a test. */
+    private val caps: Int = Caps.ALL,
+    /** Nanoseconds, for telling how much is said in how short a time. Nothing about the board depends on it. */
+    clock: () -> Long = System::nanoTime,
 ) : Transport.Listener {
 
     interface Listener {
@@ -103,9 +108,8 @@ class MatchSession(
     var peerName: String = Names.clean(peerName)
         private set
 
-    /** What the other player's build can do beyond playing, as the bits in [Caps]. */
-    var peerCaps: Int = Caps.NONE
-        private set
+    /** What the two players say to each other. */
+    val talk = Talk(caps, clock) { send(it) }
 
     /**
      * The other player has left this game for good: they said so, or this is
@@ -176,7 +180,7 @@ class MatchSession(
     fun forgetPeer() {
         peerLeft = false
         peerName = ""
-        peerCaps = Caps.NONE
+        talk.forget()
         listener?.onChanged()
     }
 
@@ -300,12 +304,13 @@ class MatchSession(
         connected = true
         synced = false
         versionMismatch = false
+        talk.closed()
         // Boards are only compared between shots.
         backlog.clear()
         if (isRolling) finishShot()
         awaitingResult = false
         pendingResult = null
-        send(Msg.Sync(state.toDto(), state.hash(), localWantsRematch, simVersion, localName, Caps.NONE))
+        send(Msg.Sync(state.toDto(), state.hash(), localWantsRematch, simVersion, localName, caps))
         listener?.onChanged()
     }
 
@@ -314,6 +319,7 @@ class MatchSession(
         synced = false
         versionMismatch = false
         remoteAim = null
+        talk.closed()
         // Whatever was queued is settled by the sync on reconnecting.
         backlog.clear()
         listener?.onChanged()
@@ -344,6 +350,7 @@ class MatchSession(
             is Msg.Rematch -> onRematch(msg)
             is Msg.Leave -> onLeave()
             is Msg.Refused -> onRefused(msg)
+            is Msg.Say, is Msg.Note, is Msg.Got, is Msg.Heard, is Msg.React -> talk.hear(msg)
         }
     }
 
@@ -351,6 +358,7 @@ class MatchSession(
         peerLeft = true
         remoteAim = null
         remoteWantsRematch = false
+        talk.closed()
         listener?.onChanged()
     }
 
@@ -390,7 +398,6 @@ class MatchSession(
             return
         }
         peerName = Names.clean(msg.name)
-        peerCaps = msg.caps
         peerLeft = false
         if (isHost) listener?.onPeerSeated()
 
@@ -415,6 +422,7 @@ class MatchSession(
         awaitingResult = false
         pendingResult = null
         synced = true
+        talk.opened(msg.caps)
 
         // Rematch requests refer to a finished board; drop any that no longer apply.
         if (!state.isOver) localWantsRematch = false

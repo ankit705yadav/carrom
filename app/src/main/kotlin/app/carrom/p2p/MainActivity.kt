@@ -66,7 +66,9 @@ class MainActivity : ComponentActivity() {
         val test = if (TESTING) intent.getStringExtra("test") else null
         if (test != null) {
             // adb shell am start -n app.carrom.p2p/.MainActivity --es test host --ei shots 10 --el seed 7
-            // test: host, join (with --es ticket), local, resume, leave or free. See scripts/two-device-test.sh.
+            // test: host, join (with --es ticket), local, resume, leave or free, or
+            // say, react or speak with --es text. See scripts/two-device-test.sh.
+            intent.getStringExtra("text")?.let { return model.talkForTest(test, it) }
             val script = TestScript(
                 stopBoard = intent.getIntExtra("board", 1),
                 stopTurn = intent.getIntExtra("shots", 0),

@@ -123,6 +123,9 @@ class GameController(
         peerLeft = resumed?.left ?: false,
     )
 
+    /** What the two players say to each other, or null when they share one phone. */
+    val talking: Talking? = if (mode == Mode.LOCAL) null else Talking(app, session, senses, sfx, report)
+
     /** Changes every frame something on the board needs redrawing. */
     var tick by mutableLongStateOf(0L)
         private set
@@ -226,6 +229,7 @@ class GameController(
     fun foreground() {
         if (closed || foreground) return
         foreground = true
+        talking?.shown()
         handler.removeCallbacks(letGo)
         // Asleep for longer than the grace period: the timer that should have
         // let go never ran, and the connection has gone stale. Start clean.
@@ -259,6 +263,7 @@ class GameController(
         if (!foreground) return
         foreground = false
         pulling = false
+        talking?.hidden()
         leftAt = SystemClock.elapsedRealtime()
         if (online) handler.postDelayed(letGo, GRACE_MS)
     }
@@ -308,6 +313,7 @@ class GameController(
         // A message still on its way in must not bring back a game that has been left.
         session.listener = null
         session.simEvents = null
+        talking?.close()
         handler.removeCallbacks(letGo)
         if (online) {
             online = false
@@ -334,6 +340,7 @@ class GameController(
         if (frozen) return
         val elapsed = elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)
         clockNanos += elapsed
+        talking?.onFrame(elapsed)
         val busy = scene.step(clockNanos)
         // Once more after the last arrival, to draw things where they came to rest.
         if (busy || sceneBusy) tick++

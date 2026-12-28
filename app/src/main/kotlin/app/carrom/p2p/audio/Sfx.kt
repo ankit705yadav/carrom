@@ -26,6 +26,9 @@ class Sfx(context: Context, private val wanted: () -> Boolean = { true }) {
         )
         .build()
 
+    /** How loud all of it is, from nought to one. Turned down while somebody is speaking. */
+    var level = 1f
+
     private val ids = Sound.entries.map { IntArray(it.kinds) }
     private val turn = IntArray(Sound.entries.size)
     private val loaded = HashSet<Int>()
@@ -95,7 +98,7 @@ class Sfx(context: Context, private val wanted: () -> Boolean = { true }) {
         val kind = turn[sound.ordinal]
         turn[sound.ordinal] = (kind + 1) % sound.kinds
         val id = synchronized(loaded) { ids[sound.ordinal][kind].takeIf { it in loaded } } ?: return
-        val v = volume.coerceIn(0f, 1f)
+        val v = volume.coerceIn(0f, 1f) * level
         if (v == 0f) return
         pool.play(id, v, v, 1, 0, rate.coerceIn(0.5f, 2f))
     }

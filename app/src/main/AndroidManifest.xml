@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- A tick in the hand when the striker is let go. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- For voice notes. Asked for the first time the button is held, and nothing else needs it. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Hand a newer version of this app to Android, which asks the player before installing it. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

@@ -101,6 +101,21 @@ fun Modifier.hollow(radius: Dp = 12.dp): Modifier = drawBehind {
     )
 }
 
+/** A slip of birch laid on the table, the stuff of the board itself. What the players say is written on it. */
+fun Modifier.slip(radius: Dp = 14.dp): Modifier = drawBehind {
+    val r = radius.toPx()
+    drawRoundRect(Ink.Shade.copy(alpha = 0.38f), topLeft = Offset(1.5.dp.toPx(), 3.dp.toPx()), cornerRadius = CornerRadius(r))
+    slab(Ink.Birch.mixed(Ink.Ivory, 0.45f), Ink.Birch, Ink.Birch.mixed(Ink.BirchShade, 0.6f), r, Ink.Ivory)
+}
+
+/** A round button turned from the lacquer of the frame, with a brass ring let into it. [lit], it is marigold. */
+fun Modifier.boss(lit: Boolean): Modifier = drawBehind {
+    val r = size.minDimension / 2
+    if (lit) slab(Ink.Marigold.mixed(Ink.Ivory, 0.30f), Ink.Marigold, Ink.MarigoldDeep.mixed(Ink.Marigold, 0.45f), r, Ink.Ivory.copy(alpha = 0.75f))
+    else slab(Ink.PlumLift, Ink.Plum, Ink.PlumDeep, r, Ink.Ivory.copy(alpha = 0.42f))
+    drawCircle(if (lit) Ink.PlumDeep.copy(alpha = 0.55f) else Ink.Brass.copy(alpha = 0.85f), r - 4.dp.toPx(), style = Stroke(1.dp.toPx()))
+}
+
 private fun Color.mixed(other: Color, t: Float) = Color(
     red + (other.red - red) * t,
     green + (other.green - green) * t,

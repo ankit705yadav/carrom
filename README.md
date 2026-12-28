@@ -10,6 +10,11 @@ other phone to phone. There is no account, no backend and nothing to host.
 <img src="docs/aim.jpg" width="250" alt="A game against a friend, with a shot being lined up">
 <img src="docs/pass.jpg" width="250" alt="Two players sharing one phone, each with a slider on their own side">
 </p>
+<p>
+<img src="docs/words.jpg" width="250" alt="What each player just said, on a slip of birch over their own tray">
+<img src="docs/lines.jpg" width="250" alt="The quick lines open over a held Chat button, with one of them picked out">
+<img src="docs/chat.jpg" width="250" alt="The chat open over the near side of the table, with words and a voice note">
+</p>
 
 - **Create game** makes an invite you send through any chat app.
 - **Join game** takes the invite your friend sent.
@@ -79,6 +84,32 @@ answers as every other, by trying 500 fixed shots.
   for a harder shot.
 
 In pass and play each player has a slider on their own side of the board.
+
+## Talking during a game
+
+Along the bottom of a game with a friend are a face, the chat and a
+microphone. None of it stops the game or waits for a turn.
+
+- **React** pulls one of six faces over your tray on both phones. Tap to
+  choose one, or hold, slide to it and let go.
+- **Chat** opens by a tap. Hold it instead and eight lines come up over your
+  finger ("Kya shot tha!", "Ek aur board?" and so on): slide to one and let
+  go, and it is said.
+- **The microphone** records for as long as you hold it, up to 15 seconds,
+  and sends when you let go. Slide to the left first to throw the recording
+  away. The first time, Android asks whether the app may use the microphone;
+  nothing else needs it, and everything else works without.
+
+What you say goes straight to your friend's phone like the shots do. Each
+phone keeps the last 40 lines while the game is open and writes none of them
+down, so closing the app forgets them. Something said just as the connection
+drops is sent again when it is back.
+
+A voice note from your friend plays as it arrives, unless the phone is on
+silent; **Settings** can make them wait to be tapped. If your friend has a
+version from before 0.6.0 the two of you can still play, but not talk.
+
+## The rules, and settings
 
 **How to play**, on the first screen, has the rules, with four small boards
 that each play one of them: a break, a coin of your own, the queen and her
@@ -180,6 +211,19 @@ identically. After each shot the shooter sends the settled board with a hash
 of it; if the other phone's board ever differs it takes the shooter's, and
 counts a repair. In testing the count has stayed at zero.
 
+Talk goes over the same connection and never touches the board
+(`core/src/main/kotlin/carrom/core/match/Talk.kt`). Every line carries a
+number its sender made up, and stays marked as on its way until the other
+phone answers with that number; whatever was unanswered when a connection
+dropped is sent again on the next one, and a phone that gets a line twice
+shows it once. A voice note is AAC at 16 kHz, at most 96 KB, cut into pieces
+of 6 KB of which no more than two are on the line at once, so a shot never
+has to wait for a whole note to go by. What arrives is checked
+before it is shown: the length and the characters of a line, the frames of a
+note, and how much of either comes in how short a time. Each phone says in
+its first message what it can do, so an older one is never sent what it has
+no way to show.
+
 ### How it is painted
 
 There are no pictures in the app apart from its icon, and that is made by
@@ -236,6 +280,9 @@ the first three of a frame are played.
 for a harder shot, a soft one when a coin of your own goes down, two for a
 foul, and one when the turn comes to you.
 
+While somebody is speaking the game goes quiet: silent while a note is
+recorded, and low while one is played.
+
 The sounds can be listened to without the app:
 
 ```
@@ -288,10 +335,15 @@ scripts/look.sh OUT_DIR                    # every screen in every state, on one
   none clicks, clips, leans or is cut off, and the tune keeps to its scale)
   and plays each lesson of How to play through the real rules
   (`LessonTest`), so a lesson cannot show something a game would not do.
+- **`TalkTest`**, in `:core:test`, cuts the connection after the first
+  message of a conversation, then after the second, and so on to the end,
+  and then again part way through putting it right. Wherever the cuts fall,
+  both phones must end with everything that was said, once, in order.
 - **`scripts/two-device-test.sh`** plays a game over the real network between
   two devices, or between one device and the terminal player, and checks the
   boards match after every shot, through a spell in the background, and
-  after the app is killed and restarted. It then checks that each side knows
+  after the app is killed and restarted. Both sides talk while the shots
+  roll, and must have heard the same, voice notes to the byte. It then checks that each side knows
   the other's name, that a third player is turned away, that leaving is
   heard, and that a new player can take a freed seat.
 
@@ -300,7 +352,7 @@ scripts/look.sh OUT_DIR                    # every screen in every state, on one
   baselines are where the simulation has them, and `PaletteTest`, which
   holds words to a contrast of 4.5 to 1 and marks to 3 to 1 and keeps the
   four kinds of men apart for people who see colour differently.
-- **`scripts/look.sh`** opens the app stopped at about thirty chosen moments
+- **`scripts/look.sh`** opens the app stopped at about forty chosen moments
   (aiming, a shot part way, a foul, a friend away, a board won) and
   photographs each, also on a small phone, on a tablet and with large text.
   The moments are staged in `app/src/debug/kotlin/app/carrom/p2p/Showcase.kt`
@@ -319,7 +371,8 @@ A release does not contain the code that answers them.
 `peer`, the player with no screen, speaks the same protocol from a terminal:
 `peer host` or `peer join <invite>`, with `--name`, `--key-file` to stay the
 same player between runs, and `--sim-version` to pose as another version.
-Typing `leave` or `free` makes it leave the game or free the seat as a
+`--say WORDS`, `--react N` and `--note FILE` make it talk while its shots
+roll, and typing `say`, `react` or `note` does so once. Typing `leave` or `free` makes it leave the game or free the seat as a
 player would. The top of `peer/src/main/kotlin/carrom/peer/Main.kt` has the
 rest.
 
@@ -334,6 +387,8 @@ rest.
   whatever game that phone has open. A friend still holding a game the host
   has since left is told it is over, and can join the new one with the same
   invite.
+- What was said is kept in memory only. A phone whose app was closed comes
+  back to the board, but not to the chat.
 - Leaving tells the other player only if the two phones are connected at
   that moment. Otherwise they see their opponent as away.
 - The app can only update itself from 0.3.0 on. Earlier versions have to be

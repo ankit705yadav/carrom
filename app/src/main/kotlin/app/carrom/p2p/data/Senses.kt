@@ -5,13 +5,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-/** Whether the player wants to hear the game and to feel it. Both, until told otherwise. */
+/** Whether the player wants to hear the game, to feel it, and to hear voice notes without asking. All of it, until told otherwise. */
 class Senses(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("senses", Context.MODE_PRIVATE)
 
     var sounds by mutableStateOf(prefs.getBoolean(SOUNDS, true))
         private set
     var touch by mutableStateOf(prefs.getBoolean(TOUCH, true))
+        private set
+
+    /** Voice notes play as they arrive, unless the phone is on silent. */
+    var aloud by mutableStateOf(prefs.getBoolean(ALOUD, true))
         private set
 
     fun chooseSounds(on: Boolean) {
@@ -24,8 +28,14 @@ class Senses(context: Context) {
         prefs.edit().putBoolean(TOUCH, on).apply()
     }
 
+    fun chooseAloud(on: Boolean) {
+        aloud = on
+        prefs.edit().putBoolean(ALOUD, on).apply()
+    }
+
     private companion object {
         const val SOUNDS = "sounds"
         const val TOUCH = "touch"
+        const val ALOUD = "aloud"
     }
 }

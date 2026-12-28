@@ -86,6 +86,13 @@ class PaletteTest {
             atLeast(4.5, "quiet words on lacquer", Dye.QUIET, on)
             atLeast(4.5, "marigold on lacquer", Dye.MARIGOLD, on)
         }
+        // What the players say to each other: on slips of birch, and in the hollow the chat lies in.
+        for (on in listOf(Dye.BIRCH, over(Dye.BIRCH_SHADE, Dye.BIRCH, 0.6), over(Dye.IVORY, Dye.BIRCH, 0.45))) {
+            atLeast(4.5, "words on a slip of birch", Dye.PLUM_DEEP, on)
+        }
+        for (on in listOf(over(Dye.SHADE, Dye.PLUM_LIFT, 0.50), over(Dye.SHADE, Dye.PLUM_DEEP, 0.78))) {
+            atLeast(4.5, "quiet words in the chat", Dye.QUIET, on)
+        }
         atLeast(4.5, "words on the main button", Dye.PLUM_DEEP, Dye.MARIGOLD)
         atLeast(4.5, "words on the main button's lit edge", Dye.PLUM_DEEP, over(Dye.IVORY, Dye.MARIGOLD, 0.30))
     }
@@ -106,5 +113,7 @@ class PaletteTest {
         atLeast(3.0, "the dots on the queen", Dye.IVORY, Dye.LAC)
         atLeast(3.0, "the rings on the striker", Dye.PLUM, Dye.MARIGOLD)
         atLeast(3.0, "the rail of the slider", Dye.BRASS, Dye.FELT)
+        atLeast(3.0, "the microphone while it listens", Dye.PLUM_DEEP, Dye.MARIGOLD)
+        atLeast(3.0, "the ring round the microphone", Dye.BRASS, Dye.PLUM)
     }
 }

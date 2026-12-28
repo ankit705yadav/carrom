@@ -24,6 +24,8 @@ OUT=${1:?where to put the pictures}; shift
 STATES=("$@")
 [ $# -gt 0 ] || STATES=(home name join howto learn1 learn2 learn3 learn4 settings update updating updatefail lobby lobbyother joining full ended differ
     break mid aim soft roll carry foul queen theirs away left free won lost again ask pass passfar names
+    words faces note chat chatempty record older
+    words@small chat@small chat@text200 words@text200 chat@tablet
     mid@small pass@small home@small lobby@small mid@text130 names@text200 home@text200 settings@text200 mid@tablet pass@tablet home@tablet)
 SERIAL=${SERIAL:-$(timeout 10 "$ADB_BIN" devices | awk 'NR>1 && $2=="device" {print $1}' | head -1)}
 [ -n "$SERIAL" ] || { echo "no device attached"; exit 2; }
@@ -43,6 +45,8 @@ trap back EXIT
 adb install -r "$ROOT/app/build/outputs/apk/$BUILD/app-$BUILD.apk" >/dev/null 2>&1 || {
     adb uninstall $PKG >/dev/null; adb install "$ROOT/app/build/outputs/apk/$BUILD/app-$BUILD.apk" >/dev/null || exit 2
 }
+# So that a recording can be looked at without the question that comes before the first one.
+adb shell pm grant $PKG android.permission.RECORD_AUDIO
 adb logcat -c
 NOW= FRESH=1
 
@@ -68,7 +72,8 @@ for s in "${STATES[@]}"; do
             awk '{print int(($1+$3)/2), int(($2+$4)/2)}' | { read -r x y && adb shell input tap "$x" "$y"; } ;; esac
     # A lesson is looked at when it has finished playing.
     case $state in learn*) sleep 7 ;; esac
-    sleep "${WAIT:-3}"
+    # What is said stands over a tray for a moment only.
+    case $state in words|faces|note|older) sleep "${SOON:-1.7}" ;; *) sleep "${WAIT:-3}" ;; esac
     adb exec-out screencap -p > "$OUT/$s.png"
 done
 [ "$(adb logcat -d -s AndroidRuntime:E | grep -c "$PKG")" = 0 ] || echo "the app crashed: see adb logcat -s AndroidRuntime"

@@ -34,6 +34,10 @@ enum class Sound(val kinds: Int = 1) {
     TURN,
     WON,
     LOST,
+
+    /** Something said to you, and a face pulled at you. */
+    TALK,
+    FACE,
 }
 
 /** Repeatable noise, so that a sound is the same every time it is made. */
@@ -125,6 +129,21 @@ object Synth {
                     bar(0.46, E4, 0.56, 1.7)
                 },
                 0.40f,
+            )
+            // Two knuckles on the edge of the table, to be noticed and not to interrupt.
+            Sound.TALK -> finish(
+                tape(0.24) {
+                    tick(0.0, 0.50, c, 0.62f)
+                    tick(0.085, 0.62, c, 0.70f)
+                },
+                0.34f, room = 0.08f,
+            )
+            Sound.FACE -> finish(
+                tape(0.45) {
+                    bar(0.0, A5, 0.40, 0.45)
+                    bar(0.075, CS6, 0.50, 0.55)
+                },
+                0.32f,
             )
         }
     }

@@ -60,6 +60,14 @@ fun SettingsScreen(name: String?, updater: Updater, selfCheck: SelfCheck, senses
         }
 
         Part(
+            "Voice notes",
+            if (senses.aloud) "A voice note from your friend plays as it arrives, unless the phone is on silent."
+            else "A voice note from your friend waits in the chat until you tap it.",
+        ) {
+            LinkButton(if (senses.aloud) "Do not play them by themselves" else "Play them as they arrive", onClick = { senses.chooseAloud(!senses.aloud) })
+        }
+
+        Part(
             "New versions",
             "You have Carrom ${updater.version}. " + if (updater.looks) {
                 "Once a day it asks GitHub whether there is a newer one. Nothing about you or your games is sent."

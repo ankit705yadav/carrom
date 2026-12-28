@@ -22,6 +22,13 @@
 #   9. the joiner leaves, and the host is told
 #  10. the host frees the seat, and another player takes the game over as it stands
 #
+# Both sides talk all the while: words, faces and voice notes, sent while shots
+# are rolling, some of them just as the other side is cut off. After steps 2, 5
+# and 6 both must have heard the same, in the order it was said, sounds to the
+# byte. TALK= (nothing) plays the same game in silence.
+# PEER names another terminal player, such as one built from an older release,
+# to see that the app still plays it; one from before 0.6.0 needs TALK= as well.
+#
 # PEER_FLAGS is handed to the player on this computer. `PEER_FLAGS=--realtime`
 # makes it behave like a phone: it aims for a second before each shot and lets
 # shots roll at their real speed.
@@ -37,11 +44,12 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ADB=${ADB:-$(command -v adb || echo "$HOME/Android/Sdk/platform-tools/adb")}
 BUILD=${BUILD:-debug}
 APK="$ROOT/app/build/outputs/apk/$BUILD/app-$BUILD.apk"
-PEER="$ROOT/peer/build/install/peer/bin/peer"
+PEER=${PEER:-$ROOT/peer/build/install/peer/bin/peer}
 PKG=app.carrom.p2p
 SHOTS=${SHOTS:-10}
 MORE=${MORE:-4}
 AWAY=${AWAY:-22}
+TALK=${TALK-yes}
 WORK=$(mktemp -d)
 FAILED=0
 
@@ -121,6 +129,53 @@ compare_boards() {
     done
 }
 
+# Six seconds of silence in the frames a recorder writes, 64 ms to a frame.
+note_file() {
+    local n
+    for n in $(seq 93); do printf '\xff\xf1\x60\x40\x01\x7f\xfc\x01\x18\x20\x07'; done > "$1"
+}
+note_file "$WORK/note.aac"
+PEER_TALK=()
+[ -z "$TALK" ] || PEER_TALK=(--say "shot" --react 2 --note "$WORK/note.aac")
+
+# talk_on SIDE say|react|speak WHAT: what is typed at a terminal player, or done to a phone.
+# A phone records WHAT milliseconds from its microphone; a terminal player sends the file.
+talk_on() {
+    [ -n "$TALK" ] || return 0
+    if is_dev "$1"; then
+        start_app "$(serial "$1")" --es test "$2" --es text "$3"
+    elif [ "$2" = speak ]; then
+        echo "note $WORK/note.aac" >&9
+    else
+        echo "$2 $3" >&9
+    fi
+}
+
+# What SEAT said, as SIDE has it, in order. A phone that was killed may be told a line again, so each counts once.
+transcript() { lines "$1" | grep -E "^(said|noted) seat=$2 " | awk '!seen[$0]++'; }
+
+compare_talk() {
+    [ -n "$TALK" ] || return 0
+    local end=$((SECONDS + 15)) seat same
+    while :; do
+        same=1
+        for seat in 0 1; do
+            transcript "$HOST_SIDE" $seat > "$WORK/host.said$seat"
+            transcript "$JOIN_SIDE" $seat > "$WORK/join.said$seat"
+            cmp -s "$WORK/host.said$seat" "$WORK/join.said$seat" && [ -s "$WORK/host.said$seat" ] || same=
+        done
+        [ -n "$same" ] && break
+        [ $SECONDS -ge $end ] && break
+        sleep 1
+    done
+    if [ -n "$same" ]; then
+        pass "$1: both sides heard the same $(cat "$WORK"/host.said? | grep -c '^said') lines, $(cat "$WORK"/host.said? | grep -c '^noted') of them voice notes"
+    else
+        fail "$1: the two sides did not hear the same"
+        for seat in 0 1; do diff "$WORK/host.said$seat" "$WORK/join.said$seat" | head -8; done
+    fi
+}
+
 # ------------------------------------------------------------------- set up
 
 if [ -z "${SKIP_BUILD:-}" ]; then
@@ -139,6 +194,7 @@ for side in "$HOST_SIDE" "$JOIN_SIDE"; do
         { "$ADB" -s "$s" uninstall "$PKG" >/dev/null 2>&1; "$ADB" -s "$s" install "$APK" >/dev/null; } ||
         die "could not install on $s"
     "$ADB" -s "$s" shell pm clear "$PKG" >/dev/null
+    "$ADB" -s "$s" shell pm grant "$PKG" android.permission.RECORD_AUDIO
     "$ADB" -s "$s" logcat -c
     say "Installed on $s ($("$ADB" -s "$s" shell getprop ro.product.cpu.abi | tr -d '\r'), Android $("$ADB" -s "$s" shell getprop ro.build.version.release | tr -d '\r'))"
 done
@@ -153,7 +209,7 @@ say "1. Invite"
 if is_dev "$HOST_SIDE"; then
     start_app "$(serial "$HOST_SIDE")" --es test host --ei shots "$SHOTS" --el seed 11
 else
-    "$PEER" host --shots "$SHOTS" --seed 11 --stay --name Computer ${PEER_FLAGS:-} < "$WORK/peer.in" > "$WORK/peer.log" 2>&1 &
+    "$PEER" host --shots "$SHOTS" --seed 11 --stay --name Computer "${PEER_TALK[@]}" ${PEER_FLAGS:-} < "$WORK/peer.in" > "$WORK/peer.log" 2>&1 &
     PEER_PID=$!
 fi
 wait_for "$HOST_SIDE" '^ticket=' 60 || die "$(name "$HOST_SIDE") never produced an invite (is it online?)"
@@ -163,7 +219,7 @@ pass "$(name "$HOST_SIDE") made an invite (${#TICKET} characters)"
 if is_dev "$JOIN_SIDE"; then
     start_app "$(serial "$JOIN_SIDE")" --es test join --es ticket "$TICKET" --ei shots "$SHOTS" --el seed 22
 else
-    "$PEER" join "$TICKET" --shots "$SHOTS" --seed 22 --stay --name Computer ${PEER_FLAGS:-} < "$WORK/peer.in" > "$WORK/peer.log" 2>&1 &
+    "$PEER" join "$TICKET" --shots "$SHOTS" --seed 22 --stay --name Computer "${PEER_TALK[@]}" ${PEER_FLAGS:-} < "$WORK/peer.in" > "$WORK/peer.log" 2>&1 &
     PEER_PID=$!
 fi
 if wait_for "$JOIN_SIDE" '^synced ' 90 && wait_for "$HOST_SIDE" '^synced ' 30; then
@@ -175,11 +231,15 @@ fi
 # ------------------------------------------------------------- 2. ten shots
 
 say "2. $SHOTS shots"
+talk_on "$HOST_SIDE" say "ek aur board?"
+talk_on "$JOIN_SIDE" speak 1800
+talk_on "$HOST_SIDE" react 0
 if reached "$HOST_SIDE" "$SHOTS" 180 && reached "$JOIN_SIDE" "$SHOTS" 30; then
     compare_boards "first $SHOTS shots"
 else
     fail "play stopped early: host at '$(latest "$HOST_SIDE")', joiner at '$(latest "$JOIN_SIDE")'"
 fi
+compare_talk "during play"
 say "        host path: $(path_of "$HOST_SIDE"), joiner path: $(path_of "$JOIN_SIDE")"
 SETTLED=$(lines "$HOST_SIDE" | grep '^state ' | tail -1 | sed 's/.*hash=\(-\{0,1\}[0-9]*\).*/\1/')
 
@@ -229,27 +289,35 @@ for side in "$HOST_SIDE" "$JOIN_SIDE"; do
 
     say "5. Kill and restart, on $s"
     bh=$(count "$HOST_SIDE" 'synced '); bj=$(count "$JOIN_SIDE" 'synced ')
+    other=$JOIN_SIDE; [ "$side" = "$JOIN_SIDE" ] && other=$HOST_SIDE
     "$ADB" -s "$s" shell am force-stop "$PKG"
+    # The other side has not noticed yet, and says this to nobody.
+    talk_on "$other" say "said-as-you-went"
+    talk_on "$other" speak 1500
     sleep 2
     start_app "$s"
     expect_resync "after the restart" "$bh" "$bj"
+    compare_talk "what was said to a phone that had just gone"
 done
 
 # --------------------------------------------------------- 6. keep playing
 
 TARGET=$((SHOTS + MORE))
 say "6. $MORE more shots"
+talk_on "$JOIN_SIDE" say "shabash"
 seed=33
+bh=$(count "$HOST_SIDE" 'synced '); bj=$(count "$JOIN_SIDE" 'synced ')
 for side in "$HOST_SIDE" "$JOIN_SIDE"; do
-    if is_dev "$side"; then
-        start_app "$(serial "$side")" --es test resume --ei shots "$TARGET" --el seed "$seed"
-    else
-        echo "shots $TARGET" >&9
-    fi
+    is_dev "$side" && start_app "$(serial "$side")" --es test resume --ei shots "$TARGET" --el seed "$seed"
     seed=$((seed + 11))
 done
+# That took the game up afresh. A terminal player told to play on at once could
+# make two shots before it noticed, and the phone would see only the second.
+expect_resync "taken up again" "$bh" "$bj"
+for side in "$HOST_SIDE" "$JOIN_SIDE"; do is_dev "$side" || echo "shots $TARGET" >&9; done
 if reached "$HOST_SIDE" "$TARGET" 180 && reached "$JOIN_SIDE" "$TARGET" 30; then
     compare_boards "all $TARGET shots"
+    compare_talk "by the end"
 else
     fail "play stopped early: host at '$(latest "$HOST_SIDE")', joiner at '$(latest "$JOIN_SIDE")'"
 fi

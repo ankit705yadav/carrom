@@ -142,6 +142,34 @@ sealed class Msg {
     @Serializable
     @SerialName("refused")
     class Refused(val why: Refusal) : Msg()
+
+    // What follows is only sent to a build that has said in its [Sync] that
+    // it knows what to do with it. See carrom.core.match.Talk.
+
+    /** Some words. [ref] is a number the sender made up, the same if it has to be sent again. */
+    @Serializable
+    @SerialName("say")
+    class Say(val ref: Int, val text: String) : Msg()
+
+    /** One piece of a voice note. The whole of it is one line of the chat, numbered [ref]. */
+    @Serializable
+    @SerialName("note")
+    class Note(val ref: Int, val piece: Piece) : Msg()
+
+    /** Piece [n] of the note numbered [ref] has arrived, and there is room on the line for another. */
+    @Serializable
+    @SerialName("got")
+    class Got(val ref: Int, val n: Int) : Msg()
+
+    /** The line or note numbered [ref] has arrived, and need not be sent again. */
+    @Serializable
+    @SerialName("heard")
+    class Heard(val ref: Int) : Msg()
+
+    /** [face] is a position in [Face]. */
+    @Serializable
+    @SerialName("react")
+    class React(val face: Int) : Msg()
 }
 
 /** Why a host turns a caller away for good. */
@@ -154,9 +182,17 @@ enum class Refusal {
     ENDED,
 }
 
-/** What a build can do beyond playing, told to the other side in [Msg.Sync]. None yet. */
+/** What a build can do beyond playing, told to the other side in [Msg.Sync]. Builds before 0.6.0 say none. */
 object Caps {
     const val NONE = 0
+
+    /** Shows words and faces. */
+    const val TALK = 1
+
+    /** Plays voice notes. */
+    const val VOICE = 2
+
+    const val ALL = TALK or VOICE
 }
 
 object Names {

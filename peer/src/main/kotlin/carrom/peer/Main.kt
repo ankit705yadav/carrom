@@ -1,9 +1,12 @@
 package carrom.peer
 
 import carrom.core.match.Bot
+import carrom.core.match.ChatLine
 import carrom.core.match.MatchSession
 import carrom.core.match.Rng
 import carrom.core.match.ShotInput
+import carrom.core.match.Talk
+import carrom.core.net.Face
 import carrom.core.net.Msg
 import carrom.core.net.Protocol
 import carrom.core.net.Refusal
@@ -13,8 +16,10 @@ import carrom.core.rules.SEAT_HOST
 import carrom.core.sim.SIM_VERSION
 import carrom.core.sim.STEPS_PER_SECOND
 import carrom.net.IrohTransport
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.zip.CRC32
 import kotlin.random.Random
 import kotlin.system.exitProcess
 
@@ -35,6 +40,12 @@ import kotlin.system.exitProcess
  * Typing `shots N` or `board B` on its input moves the stopping point,
  * `leave` leaves the game as a player does, saying so first, `free` (host)
  * lets somebody else take the other seat, and `quit` ends it without a word.
+ *
+ * With `--say WORDS` it says them after each of its shots, while the board is
+ * still moving, with `--react N` it pulls face N (from 0) then, and with
+ * `--note FILE` it sends the voice note in FILE after its first. Typing
+ * `say WORDS`, `react N` or `note FILE` does the same once. Whatever either
+ * player says is printed with who said it, so the two sides can be compared.
  *
  * `--name N` is what it calls itself. `--key-file F` keeps its identity in F,
  * so that it is the same player the next time it is started.
@@ -59,6 +70,9 @@ fun main(args: Array<String>) {
         simVersion = option("--sim-version")?.toInt() ?: SIM_VERSION,
         name = option("--name") ?: "Computer",
         key = keyFrom(option("--key-file")),
+        words = option("--say"),
+        face = option("--react")?.toInt()?.let { Face.entries.getOrNull(it) ?: usage() },
+        note = option("--note")?.let { File(it).readBytes() },
     )
     player.start()
     while (true) {
@@ -67,6 +81,9 @@ fun main(args: Array<String>) {
         when (words[0]) {
             "shots" -> words.getOrNull(1)?.toIntOrNull()?.let { player.moveStop(turn = it) }
             "board" -> words.getOrNull(1)?.toIntOrNull()?.let { player.moveStop(board = it) }
+            "say" -> player.speak(line.removePrefix("say").trim())
+            "react" -> words.getOrNull(1)?.toIntOrNull()?.let(Face.entries::getOrNull)?.let(player::react)
+            "note" -> words.getOrNull(1)?.let(::File)?.takeIf { it.exists() }?.let { player.note(it.readBytes()) }
             "free" -> player.free()
             "leave" -> {
                 player.leave()
@@ -83,7 +100,7 @@ fun main(args: Array<String>) {
 private fun usage(): Nothing {
     System.err.println(
         "usage: peer host|join <invite> [--shots N] [--board B] [--seed S] [--rematch] [--realtime] [--stay] " +
-            "[--name N] [--key-file F] [--sim-version N]",
+            "[--name N] [--key-file F] [--sim-version N] [--say WORDS] [--react N] [--note FILE]",
     )
     exitProcess(2)
 }
@@ -91,7 +108,7 @@ private fun usage(): Nothing {
 /** The key in [path], made and written there if it is not. Without a path, a new one every time. */
 private fun keyFrom(path: String?): ByteArray {
     path ?: return IrohTransport.newSecretKey()
-    val file = java.io.File(path)
+    val file = File(path)
     if (file.length() == 32L) return file.readBytes()
     return IrohTransport.newSecretKey().also { file.writeBytes(it) }
 }
@@ -112,6 +129,9 @@ private class Player(
     simVersion: Int,
     name: String,
     key: ByteArray,
+    private val words: String?,
+    private val face: Face?,
+    private var note: ByteArray?,
 ) {
     // Everything that touches the session runs on this one thread.
     private val table = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "table").apply { isDaemon = true } }
@@ -148,6 +168,7 @@ private class Player(
     private var lining: ShotInput? = null
     private var liningSince = 0L
     private var ticks = 0
+    private var saidSoFar = 0
 
     fun start() {
         session.listener = object : MatchSession.Listener {
@@ -157,6 +178,18 @@ private class Player(
             }
 
             override fun onPeerSeated() = transport.giveSeat()
+
+            override fun onShotStarted(shooter: Int) {
+                if (session.state.seatOf(shooter) == session.localSeat) chatter()
+            }
+        }
+        session.talk.listener = object : Talk.Listener {
+            override fun onSaid(line: ChatLine) {
+                say("said seat=${seatOf(line.mine)} ref=${line.ref} text=${line.text}")
+                session.talk.soundOf(line)?.let { say("noted seat=${seatOf(line.mine)} ref=${line.ref} ms=${line.note} sum=${CRC32().apply { update(it) }.value}") }
+            }
+
+            override fun onReacted(mine: Boolean, face: Face) = say("reacted seat=${seatOf(mine)} face=$face")
         }
         table.execute { transport.connect() }
         table.scheduleWithFixedDelay(::tick, 20, 20, TimeUnit.MILLISECONDS)
@@ -182,6 +215,22 @@ private class Player(
         }
         Thread.sleep(2_500)
     }
+
+    private fun seatOf(mine: Boolean): Int = if (mine == hosting) SEAT_HOST else SEAT_GUEST
+
+    /** What it was told to talk about while its shot rolls. */
+    private fun chatter() {
+        words?.let { if (!session.talk.say("$it ${++saidSoFar}")) say("not said") }
+        face?.let { if (!session.talk.react(it)) say("not said") }
+        note?.let { if (!session.talk.speak(it)) say("not said") }
+        note = null
+    }
+
+    fun speak(text: String) = table.execute { if (!session.talk.say(text)) say("not said") }
+
+    fun react(face: Face) = table.execute { if (!session.talk.react(face)) say("not said") }
+
+    fun note(sound: ByteArray) = table.execute { if (!session.talk.speak(sound)) say("not said") }
 
     fun free() {
         table.execute {

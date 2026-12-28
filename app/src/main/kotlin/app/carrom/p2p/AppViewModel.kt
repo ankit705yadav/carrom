@@ -17,6 +17,7 @@ import app.carrom.p2p.data.Updater
 import app.carrom.p2p.game.GameController
 import app.carrom.p2p.game.Lesson
 import app.carrom.p2p.game.TestScript
+import carrom.core.net.Face
 import carrom.net.IrohTransport
 
 enum class Screen { HOME, JOIN, HOW_TO_PLAY, SETTINGS, GAME }
@@ -178,6 +179,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "resume" -> store.load()?.let { begin(it.mode, it, it.invite, script) }
             "leave" -> leave()
             "free" -> controller?.freeSeat()
+        }
+    }
+
+    /** [mode] is say, with the [text] to say, react, with the number of a face, or speak, with how many milliseconds to record. */
+    fun talkForTest(mode: String, text: String) {
+        if (!TESTING) return
+        val talking = controller?.talking ?: return
+        when (mode) {
+            "say" -> talking.say(text)
+            "react" -> text.toIntOrNull()?.let(Face.entries::getOrNull)?.let(talking::react)
+            "speak" -> talking.recordForTest(text.toLongOrNull() ?: return)
         }
     }
 

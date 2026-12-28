@@ -13,6 +13,8 @@ import app.carrom.p2p.game.Lesson
 import carrom.core.match.Bot
 import carrom.core.match.MatchSession
 import carrom.core.match.Rng
+import carrom.core.net.Caps
+import carrom.core.net.Face
 import carrom.core.net.MemoryLink
 import carrom.core.net.Msg
 import carrom.core.net.Protocol
@@ -134,6 +136,19 @@ object Showcase {
             it.queen = QUEEN_PENDING
             it.queenOwner = WHITE
         })
+        "words" -> online(context, mid()) { table, other ->
+            table.talking?.say("Arre yaar!")
+            other.talk.say("Queen meri hai, dekhna. One more shot like that and this board is finished.")
+        }
+        "faces" -> online(context, mid()) { table, other ->
+            table.talking?.react(Face.LAUGH)
+            other.talk.react(Face.ANGRY)
+        }
+        "note" -> online(context, mid()) { _, other -> other.talk.speak(silence(6)) }
+        "chat" -> online(context, mid()) { table, other -> converse(table, other) }
+        "chatempty" -> online(context, mid().also { it.toMove = BLACK }) { table, _ -> table.talking?.openChat(true) }
+        "record" -> online(context, mid()) { table, _ -> table.talking?.recordForTest(12_000) }
+        "older" -> online(context, mid(), theirCaps = Caps.NONE) { table, _ -> table.talking?.say("Hello?") }
         "theirs" -> online(context, mid().also { it.toMove = BLACK }) { _, other -> other.aim(6.0, 38.0, -120.0, true) }
         "away" -> online(context, mid().also { it.toMove = BLACK }, connect = false)
         "left" -> online(context, mid()) { _, other -> other.leave() }
@@ -146,6 +161,27 @@ object Showcase {
         "full" -> online(context, null, mode = Mode.GUEST, refuse = Refusal.FULL)
         "ended" -> online(context, null, mode = Mode.GUEST, refuse = Refusal.ENDED)
         else -> null
+    }
+
+    private fun converse(table: GameController, other: MatchSession) {
+        val mine = table.talking ?: return
+        mine.openChat(true)
+        // One after another, so that they are heard in the order they were said.
+        val said = listOf<() -> Unit>(
+            { other.talk.say("Ek aur board?") },
+            { mine.say("Haan, chalo") },
+            { other.talk.speak(silence(6)) },
+            { mine.say("Kya shot tha!") },
+            { mine.say("I was sure the striker would follow it into the pocket") },
+            { other.talk.say("Shabash!") },
+        )
+        said.forEachIndexed { i, what -> later(150L * i, what) }
+    }
+
+    /** So many seconds of nothing, in the frames a recorder writes. */
+    private fun silence(seconds: Int): ByteArray {
+        val frame = intArrayOf(0xff, 0xf1, 0x60, 0x40, 0x01, 0x7f, 0xfc, 0x01, 0x18, 0x20, 0x07)
+        return ByteArray(frame.size * (seconds * 1000 / 64)) { frame[it % frame.size].toByte() }
     }
 
     private val whites = (0 until COIN_COUNT).filter { it != QUEEN && ownerOf(it) == WHITE }
@@ -215,6 +251,7 @@ object Showcase {
         mode: Mode = Mode.HOST,
         connect: Boolean = true,
         theirVersion: Int = SIM_VERSION,
+        theirCaps: Int = Caps.ALL,
         seat: String? = "friend",
         refuse: Refusal? = null,
         mine: String = "Asha",
@@ -241,6 +278,7 @@ object Showcase {
                 transport = link.b,
                 simVersion = theirVersion,
                 localName = theirs,
+                caps = theirCaps,
             )
         }
         wire = link

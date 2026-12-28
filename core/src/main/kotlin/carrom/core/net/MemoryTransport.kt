@@ -52,15 +52,18 @@ class MemoryLink {
     /** One end has asked to hang up: the connection goes once the queues are empty. */
     private var hangingUp = false
 
-    /** Deliver queued messages, including replies, until both sides are quiet. */
-    fun pump(): Int {
+    /**
+     * Deliver queued messages, including replies, until both sides are quiet
+     * or [most] have gone through. Returns how many did.
+     */
+    fun pump(most: Int = Int.MAX_VALUE): Int {
         var delivered = 0
         val ends = listOf(a as End, b as End)
         var busy = true
         while (busy) {
             busy = false
             for (end in ends) {
-                while (true) {
+                while (delivered < most) {
                     val frame = end.inbox.removeFirstOrNull() ?: break
                     end.listener?.onMessage(frame)
                     delivered++
@@ -68,7 +71,7 @@ class MemoryLink {
                 }
             }
         }
-        if (hangingUp) drop()
+        if (hangingUp && delivered < most) drop()
         return delivered
     }
 

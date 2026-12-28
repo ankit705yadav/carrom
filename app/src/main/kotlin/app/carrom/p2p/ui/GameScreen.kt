@@ -1,6 +1,11 @@
 package app.carrom.p2p.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,17 +15,23 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -53,6 +64,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import app.carrom.p2p.data.Mode
 import app.carrom.p2p.game.BoardLayout
 import app.carrom.p2p.game.BoardView
@@ -61,6 +74,8 @@ import app.carrom.p2p.game.GameLoop
 import app.carrom.p2p.game.Place
 import app.carrom.p2p.game.Scene
 import app.carrom.p2p.game.StrikerSlider
+import app.carrom.p2p.game.Talking
+import app.carrom.p2p.game.watch
 import app.carrom.p2p.look.ease
 import app.carrom.p2p.look.man
 import app.carrom.p2p.look.rememberKit
@@ -121,7 +136,8 @@ fun GameScreen(
     val leave = { if (joining || (controller.mode == Mode.GUEST && session.peerLeft)) onLeave() else confirmLeave = true }
     BackHandler { leave() }
 
-    Box(Modifier.fillMaxSize().felt().safeDrawingPadding()) {
+    // Not clear of the keyboard: the table keeps its size behind it, and only the chat moves up.
+    Box(Modifier.fillMaxSize().felt().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
         when {
             controller.inLobby -> Lobby(controller, status, ticket, onShare, onCopy, onClose = leave)
             differ -> DifferentVersions(version, newer, onClose = leave)
@@ -171,20 +187,49 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
     val bottom = controller.bottomSeat
     val top = 1 - bottom
     var details by rememberSaveable { mutableStateOf(false) }
+    var draft by rememberSaveable { mutableStateOf("") }
     val stage = remember { Stage() }
+    val talking = controller.talking
+    val chatting = talking?.chatIsOpen == true
+    if (chatting) BackHandler { talking?.openChat(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // On a short screen everything round the board gives up a little height to it.
         val compact = maxHeight < 720.dp
         // On a wide one the board takes the height, and the rest goes beside it.
         val wide = maxWidth > maxHeight * 1.15f
+        // With talk along the bottom a short screen has no line to spare for the notice, which goes to the top.
+        val tight = compact && !wide && !local
         val bar: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 LinkButton("Leave", onLeave)
-                Spacer(Modifier.weight(1f))
-                Text("Board ${state.board}", style = Type.Label, color = Ink.Quiet)
-                if (!local) {
-                    Spacer(Modifier.width(14.dp))
+                if (tight) {
+                    // Always as high as three lines, so that the board does not change size with what is said here.
+                    val line = 16.sp
+                    val high = LocalDensity.current.run { (line * 3).toDp() } + 4.dp
+                    Box(Modifier.weight(1f).height(high).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                        Text(
+                            text = notice(controller),
+                            style = Type.Small.copy(lineHeight = line),
+                            color = Ink.Ivory,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                // One of the two is enough there, and trouble with the connection comes first.
+                val well = session.connected
+                if (!tight || well) Text(
+                    "Board ${state.board}",
+                    style = Type.Label,
+                    color = Ink.Quiet,
+                    modifier = if (tight) Modifier.clickable { details = !details }.padding(vertical = 12.dp) else Modifier,
+                )
+                if (!local && !(tight && well)) {
+                    if (!tight) Spacer(Modifier.width(14.dp))
                     Text(
                         text = connectionWord(controller, status),
                         style = Type.Label,
@@ -207,6 +252,17 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
                 }
             }
         }
+        // What a player says stands over their own tray, and grows away from the board.
+        val near: @Composable (Boolean) -> Unit = { snug ->
+            Spoken(talking, mine = true, name = "You", Alignment.Top) { Tray(controller, stage, bottom, nameOf(controller, bottom), snug) }
+        }
+        val far: @Composable (Boolean) -> Unit = { snug ->
+            Spoken(talking, mine = false, name = nameOf(controller, top), Alignment.Bottom) { Tray(controller, stage, top, nameOf(controller, top), snug, turned = local) }
+        }
+        val room = maxHeight - 76.dp
+        val talk: @Composable () -> Unit = {
+            if (talking != null) TalkBar(talking, nameOf(controller, top), room, compact, onChat = { talking.openChat(true) })
+        }
         val words: @Composable () -> Unit = {
             Text(
                 text = notice(controller),
@@ -226,14 +282,15 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
                     Column {
                         bar()
-                        Tray(controller, stage, top, nameOf(controller, top), compact = true, turned = local)
+                        far(true)
                         if (local) StrikerSlider(controller, far = true, compact = true, modifier = Modifier.padding(horizontal = 14.dp))
                     }
                     Column {
                         words()
                         StrikerSlider(controller, compact = true, modifier = Modifier.padding(horizontal = 14.dp))
-                        Tray(controller, stage, bottom, nameOf(controller, bottom), compact = true)
+                        near(true)
                         Spacer(Modifier.height(6.dp))
+                        talk()
                     }
                 }
                 board(Modifier.fillMaxHeight().aspectRatio(1f).padding(4.dp))
@@ -243,17 +300,49 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
                 bar()
                 // What height the board does not need is shared out between the things round it.
                 Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.SpaceEvenly) {
-                    Tray(controller, stage, top, nameOf(controller, top), compact, turned = local)
+                    far(compact)
                     // Each player places the striker from their own side of the board.
                     if (local) StrikerSlider(controller, far = true, compact = compact, modifier = Modifier.padding(horizontal = 14.dp))
                     board(Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 2.dp))
                     StrikerSlider(controller, compact = compact, modifier = Modifier.padding(horizontal = 14.dp))
-                    Tray(controller, stage, bottom, nameOf(controller, bottom), compact)
-                    words()
+                    near(compact)
+                    if (!tight) words()
                 }
+                talk()
             }
         }
         Carried(controller, stage, Modifier.fillMaxSize())
+        if (talking != null) AnimatedVisibility(
+            chatting,
+            Modifier.align(if (wide) Alignment.BottomStart else Alignment.BottomCenter).imePadding(),
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+        ) {
+            // On a wide screen it lies beside the board, and on a tall one over the near edge of it.
+            val size = if (wide) Modifier.width(maxWidth - maxHeight).height((maxHeight * 0.72f).coerceAtMost(620.dp))
+            else Modifier.fillMaxWidth().height((maxHeight * 0.52f).coerceIn(300.dp, 480.dp))
+            ChatPanel(
+                talking,
+                friend = nameOf(controller, top),
+                notice = notice(controller),
+                myTurn = session.isLocalTurn(),
+                draft = draft,
+                onDraft = { draft = it },
+                onClose = { talking.openChat(false) },
+                modifier = size.padding(bottom = 6.dp),
+            )
+        }
+    }
+}
+
+/** A tray, with whatever its player is saying standing over it. */
+@Composable
+private fun Spoken(talking: Talking?, mine: Boolean, name: String, from: Alignment.Vertical, tray: @Composable () -> Unit) {
+    if (talking == null) return tray()
+    val bubble = watch(talking) { it.bubble(mine) }
+    Box(Modifier.zIndex(1f)) {
+        tray()
+        if (bubble != null) BubbleView(talking, bubble, name, Modifier.matchParentSize().wrapContentHeight(from, unbounded = true))
     }
 }
 
