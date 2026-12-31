@@ -19,26 +19,23 @@ import app.carrom.p2p.audio.NotePlayer
 import app.carrom.p2p.audio.Recorder
 import app.carrom.p2p.audio.Sfx
 import app.carrom.p2p.audio.Sound
+import app.carrom.p2p.data.Lines
+import app.carrom.p2p.data.Reactions
+import app.carrom.p2p.data.Sayings
 import app.carrom.p2p.data.Senses
 import carrom.core.match.ChatLine
 import carrom.core.match.MatchSession
 import carrom.core.match.Talk
-import carrom.core.net.Face
 import carrom.core.net.VoiceNote
 import carrom.core.rules.SEAT_GUEST
 import carrom.core.rules.SEAT_HOST
 import java.util.zip.CRC32
 
-/** Something a player said, or a [face] they pulled, shown over their tray for [left] more nanoseconds. A [note] stays until it has been heard. */
-class Bubble(val text: String, val face: Face?, internal var left: Long, val note: ChatLine? = null)
+/** Something a player said, or an [emoji] they reacted with, shown over their tray for [left] more nanoseconds. A [note] stays until it has been heard. */
+class Bubble(val text: String, val emoji: String?, internal var left: Long, val note: ChatLine? = null)
 
 /** A word of help over the buttons, for [left] more nanoseconds. With [settings], tapping it opens the phone's settings for this app. */
 class Hint(val text: String, val settings: Boolean, internal var left: Long)
-
-/** The lines most often said over a carrom board. The first is the nearest to the thumb. */
-val QUICK_LINES = listOf(
-    "Kya shot tha!", "Ek aur board?", "Queen meri hai", "Bach gaye!", "Arre yaar!", "Shabash!", "Jaldi karo yaar!", "Foul ho gaya",
-)
 
 /**
  * What this phone does with the talk of a match: shows it over the trays for
@@ -53,6 +50,8 @@ class Talking(
     private val session: MatchSession,
     /** What the player wants to hear and feel. Without it nothing makes a sound. */
     private val senses: Senses?,
+    /** What the player keeps ready to say. Without it, what everyone starts with. */
+    private val sayings: Sayings?,
     private val sfx: Sfx?,
     /** Write what is said to the log, for the automatic checks. */
     private val report: Boolean,
@@ -106,13 +105,16 @@ class Talking(
     /** Whether holding a button may be answered with a tick in the hand. */
     val felt: Boolean get() = senses?.touch == true
 
+    val reactions: List<String> get() = sayings?.reactions ?: Reactions.FIRST
+    val lines: List<String> get() = sayings?.lines ?: Lines.FIRST
+
     fun bubble(mine: Boolean): Bubble? = bubbles[if (mine) 0 else 1]
 
     fun openChat(open: Boolean) {
         chatIsOpen = open
         unread = 0
         // What is about to be read in the chat need not stand over a tray as well.
-        if (open) for (i in bubbles.indices) if (bubbles[i]?.face == null) bubbles[i] = null
+        if (open) for (i in bubbles.indices) if (bubbles[i]?.emoji == null) bubbles[i] = null
         revision++
     }
 
@@ -123,8 +125,8 @@ class Talking(
         return said
     }
 
-    fun react(face: Face) {
-        if (!talk.react(face)) tell(if (talk.canTalk) TOO_MUCH else silence())
+    fun react(emoji: String) {
+        if (!talk.react(emoji)) tell(if (talk.canTalk) TOO_MUCH else silence())
     }
 
     /** Why nobody can be talked to right now. */
@@ -154,10 +156,10 @@ class Talking(
         revision++
     }
 
-    override fun onReacted(mine: Boolean, face: Face) {
-        bubbles[if (mine) 0 else 1] = Bubble("", face, FACE_NANOS)
+    override fun onReacted(mine: Boolean, emoji: String) {
+        bubbles[if (mine) 0 else 1] = Bubble("", emoji, FACE_NANOS)
         if (!mine) pop(Sound.FACE)
-        if (report) Log.i(GameController.TEST_TAG, "reacted seat=${seatOf(mine)} face=$face")
+        if (report) Log.i(GameController.TEST_TAG, "reacted seat=${seatOf(mine)} emoji=$emoji")
         revision++
     }
 

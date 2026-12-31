@@ -6,7 +6,7 @@ import carrom.core.match.MatchSession
 import carrom.core.match.Rng
 import carrom.core.match.ShotInput
 import carrom.core.match.Talk
-import carrom.core.net.Face
+import carrom.core.net.Emoji
 import carrom.core.net.Msg
 import carrom.core.net.Protocol
 import carrom.core.net.Refusal
@@ -71,7 +71,7 @@ fun main(args: Array<String>) {
         name = option("--name") ?: "Computer",
         key = keyFrom(option("--key-file")),
         words = option("--say"),
-        face = option("--react")?.toInt()?.let { Face.entries.getOrNull(it) ?: usage() },
+        face = option("--react")?.toInt()?.let { Emoji.OLD.getOrNull(it) ?: usage() },
         note = option("--note")?.let { File(it).readBytes() },
     )
     player.start()
@@ -82,7 +82,7 @@ fun main(args: Array<String>) {
             "shots" -> words.getOrNull(1)?.toIntOrNull()?.let { player.moveStop(turn = it) }
             "board" -> words.getOrNull(1)?.toIntOrNull()?.let { player.moveStop(board = it) }
             "say" -> player.speak(line.removePrefix("say").trim())
-            "react" -> words.getOrNull(1)?.toIntOrNull()?.let(Face.entries::getOrNull)?.let(player::react)
+            "react" -> words.getOrNull(1)?.toIntOrNull()?.let(Emoji.OLD::getOrNull)?.let(player::react)
             "note" -> words.getOrNull(1)?.let(::File)?.takeIf { it.exists() }?.let { player.note(it.readBytes()) }
             "free" -> player.free()
             "leave" -> {
@@ -130,7 +130,7 @@ private class Player(
     name: String,
     key: ByteArray,
     private val words: String?,
-    private val face: Face?,
+    private val face: String?,
     private var note: ByteArray?,
 ) {
     // Everything that touches the session runs on this one thread.
@@ -189,7 +189,7 @@ private class Player(
                 session.talk.soundOf(line)?.let { say("noted seat=${seatOf(line.mine)} ref=${line.ref} ms=${line.note} sum=${CRC32().apply { update(it) }.value}") }
             }
 
-            override fun onReacted(mine: Boolean, face: Face) = say("reacted seat=${seatOf(mine)} face=$face")
+            override fun onReacted(mine: Boolean, emoji: String) = say("reacted seat=${seatOf(mine)} emoji=$emoji")
         }
         table.execute { transport.connect() }
         table.scheduleWithFixedDelay(::tick, 20, 20, TimeUnit.MILLISECONDS)
@@ -228,7 +228,7 @@ private class Player(
 
     fun speak(text: String) = table.execute { if (!session.talk.say(text)) say("not said") }
 
-    fun react(face: Face) = table.execute { if (!session.talk.react(face)) say("not said") }
+    fun react(emoji: String) = table.execute { if (!session.talk.react(emoji)) say("not said") }
 
     fun note(sound: ByteArray) = table.execute { if (!session.talk.speak(sound)) say("not said") }
 

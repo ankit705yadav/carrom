@@ -20,6 +20,7 @@ import app.carrom.p2p.audio.Sound
 import app.carrom.p2p.data.MatchStore
 import app.carrom.p2p.data.Mode
 import app.carrom.p2p.data.SavedMatch
+import app.carrom.p2p.data.Sayings
 import app.carrom.p2p.data.Senses
 import carrom.core.match.Bot
 import carrom.core.match.MatchSession
@@ -41,9 +42,9 @@ import carrom.core.sim.NOBODY
 import carrom.core.sim.POCKET_CENTRE
 import carrom.core.sim.STEPS_PER_SECOND
 import carrom.core.sim.STRIKER
+import carrom.core.sim.World
 import carrom.core.sim.baselineY
 import carrom.core.sim.ownerOf
-import carrom.core.sim.World
 import carrom.net.IrohTransport
 import carrom.net.Link
 import kotlin.math.sqrt
@@ -82,6 +83,7 @@ class GameController(
     link: Link? = null,
     /** What the player wants to hear and feel. Without it the table is silent and still. */
     senses: Senses? = null,
+    sayings: Sayings? = null,
 ) : MatchSession.Listener, World.Events {
 
     private val app = context.applicationContext
@@ -124,7 +126,7 @@ class GameController(
     )
 
     /** What the two players say to each other, or null when they share one phone. */
-    val talking: Talking? = if (mode == Mode.LOCAL) null else Talking(app, session, senses, sfx, report)
+    val talking: Talking? = if (mode == Mode.LOCAL) null else Talking(app, session, senses, sayings, sfx, report)
 
     /** Changes every frame something on the board needs redrawing. */
     var tick by mutableLongStateOf(0L)

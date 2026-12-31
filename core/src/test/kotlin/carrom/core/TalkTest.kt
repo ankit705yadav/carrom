@@ -7,7 +7,7 @@ import carrom.core.match.Rng
 import carrom.core.match.Talk
 import carrom.core.net.Caps
 import carrom.core.net.Chat
-import carrom.core.net.Face
+import carrom.core.net.Emoji
 import carrom.core.net.MemoryLink
 import carrom.core.net.Msg
 import carrom.core.net.Piece
@@ -30,14 +30,14 @@ class TalkTest {
 
     private class Ear : Talk.Listener {
         val said = ArrayList<ChatLine>()
-        val faces = ArrayList<Pair<Boolean, Face>>()
+        val faces = ArrayList<Pair<Boolean, String>>()
 
         override fun onSaid(line: ChatLine) {
             said += line
         }
 
-        override fun onReacted(mine: Boolean, face: Face) {
-            faces += mine to face
+        override fun onReacted(mine: Boolean, emoji: String) {
+            faces += mine to emoji
         }
     }
 
@@ -103,7 +103,7 @@ class TalkTest {
         val mine = t.host.talk.chat.single()
         assertTrue("on its way until the other phone has it", t.host.talk.isSending(mine))
         assertTrue(t.host.talk.say("  Ek   aur\nboard? "))
-        assertTrue(t.guest.talk.react(Face.LAUGH))
+        assertTrue(t.guest.talk.react(Emoji.OLD[2]))
         t.link.pump()
         assertTrue(t.guest.talk.say("Queen meri hai"))
         t.link.pump()
@@ -112,8 +112,8 @@ class TalkTest {
         assertEquals(listOf("you: Kya shot tha!", "you: Ek aur board?", "me: Queen meri hai"), words(t.guest.talk))
         assertEquals("each phone is told of each line once", words(t.host.talk).size, t.hostEar.said.size)
         assertEquals(3, t.guestEar.said.size)
-        assertEquals(listOf(true to Face.LAUGH), t.guestEar.faces)
-        assertEquals(listOf(false to Face.LAUGH), t.hostEar.faces)
+        assertEquals(listOf(true to Emoji.OLD[2]), t.guestEar.faces)
+        assertEquals(listOf(false to Emoji.OLD[2]), t.hostEar.faces)
     }
 
     @Test
@@ -145,7 +145,7 @@ class TalkTest {
                     assertTrue(t.host.talk.say("shot $n"))
                     t.link.pump()
                     assertTrue(t.guest.talk.speak(note(1_280, n)))
-                    assertTrue(t.guest.talk.react(Face.WOW))
+                    assertTrue(t.guest.talk.react(Emoji.OLD[3]))
                     t.link.pump()
                     t.rest()
                 }
@@ -260,7 +260,7 @@ class TalkTest {
         val t = Table()
         repeat(Chat.MOST) { assertTrue(t.host.talk.say("line $it")); t.link.pump() }
         assertFalse(t.host.talk.say("one more"))
-        assertFalse("faces count as well", t.host.talk.react(Face.THUMB))
+        assertFalse("faces count as well", t.host.talk.react(Emoji.OLD[0]))
         t.now += Chat.WINDOW_NANOS
         assertTrue(t.host.talk.say("later"))
         repeat(VoiceNote.MOST) { assertTrue(t.guest.talk.speak(note(1_280, it))); t.link.pump() }
@@ -351,7 +351,7 @@ class TalkTest {
         assertTrue("it plays all the same", silent.host.synced && silent.host.canShoot())
         assertFalse(silent.host.talk.canTalk)
         assertTrue(silent.host.talk.theyAreOlder)
-        assertFalse(silent.host.talk.say("hello") || silent.host.talk.react(Face.CRY) || silent.host.talk.speak(note(1_280)))
+        assertFalse(silent.host.talk.say("hello") || silent.host.talk.react(Emoji.OLD[4]) || silent.host.talk.speak(note(1_280)))
         assertEquals("nothing went out", 0, silent.link.pump())
         val mute = Table(guestCaps = Caps.TALK)
         assertTrue(mute.host.talk.say("hello"))
@@ -404,5 +404,52 @@ class TalkTest {
             assertNotNull(Protocol.decode(frame))
         }
         assertTrue(Protocol.encode(Msg.Say(Int.MIN_VALUE, "\uD83D\uDE00".repeat(Chat.MAX / 2))).size < 2_000)
+    }
+
+    @Test
+    fun anyEmojiCanBeAReaction() {
+        val t = Table()
+        assertTrue(t.host.talk.react(FIRE))
+        assertFalse(t.host.talk.react("x") || t.host.talk.react(FIRE + FIRE) || t.host.talk.react(""))
+        t.link.pump()
+        assertEquals(listOf(true to FIRE), t.hostEar.faces)
+        assertEquals(listOf(false to FIRE), t.guestEar.faces)
+        assertTrue("it is not a line of the chat", t.guest.talk.chat.isEmpty())
+        // What is not exactly one emoji is not shown, wherever it says it is from.
+        t.forge(Msg.React(-1, "hello"), Msg.React(-1), Msg.React(99), Msg.React(0, "$FIRE$FIRE"))
+        assertEquals(1, t.hostEar.faces.size)
+        assertEquals(4, t.host.talk.refused)
+    }
+
+    /** A build of 0.6.0 knows six faces, by their position. */
+    @Test
+    fun anOlderBuildIsSentAnEmojiItCanShow() {
+        val t = Table(guestCaps = Caps.TALK or Caps.VOICE)
+        assertFalse(t.host.talk.theyAreOlder)
+        assertTrue(t.host.talk.react(Emoji.OLD[5]) && t.host.talk.react(FIRE))
+        t.link.pump()
+        assertEquals(listOf(false to Emoji.OLD[5]), t.guestEar.faces)
+        assertEquals("the other one as words", listOf("you: $FIRE"), words(t.guest.talk))
+        assertEquals("and what it sends has no emoji in it", Emoji.OLD[3], Emoji.read(3, ""))
+    }
+
+    @Test
+    fun oneEmojiIsToldFromAnythingElse() {
+        val each = listOf(
+            FIRE, "\uD83D\uDC4D\uD83C\uDFFD", "\u2764\uFE0F", "\u2764\uFE0F\u200D\uD83D\uDD25", "\uD83C\uDDEE\uD83C\uDDF3", "1\uFE0F\u20E3",
+            "\uD83D\uDC69\uD83C\uDFFD\u200D\u2764\uFE0F\u200D\uD83D\uDC8B\u200D\uD83D\uDC68\uD83C\uDFFE",
+        ) + Emoji.OLD
+        for (e in each) {
+            assertTrue(e, Emoji.isOne(e))
+            assertEquals("it can go as words", e, Chat.clean(e))
+            assertEquals(e, Emoji.first("so $e$FIRE"))
+            for (not in listOf("$e$e", "$e ", "a$e", e + "a")) assertFalse(not, Emoji.isOne(not))
+        }
+        for (none in listOf("", " ", "a", "7", "#", "\u0928\u092E", "\uD83C\uDDEE", "\uD83D", "\u200D", "\uFE0F")) assertNull(none, Emoji.first(none))
+        assertNull("no end to it", Emoji.first(List(30) { FIRE }.joinToString("\u200D")))
+    }
+
+    private companion object {
+        const val FIRE = "\uD83D\uDD25"
     }
 }

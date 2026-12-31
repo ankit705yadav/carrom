@@ -39,8 +39,10 @@ or look right now.
 
 1. One of you taps **Create game**, then **Share invite**, and sends the
    message through any chat app. Then go back to the game and leave it open.
-2. The other copies that whole message, opens the app, taps **Join game** and
-   then **Paste invite**.
+   For a friend beside you, tap **Show code** instead.
+2. The other taps the link in the message, or points their phone's camera at
+   the code. If the link does nothing, they copy the whole message, open the
+   app, tap **Join game** and then **Paste invite**.
 3. The board appears on both phones. The player who created the game is white
    and shoots first. On each new board the other player breaks.
 
@@ -90,11 +92,12 @@ In pass and play each player has a slider on their own side of the board.
 Along the bottom of a game with a friend are a face, the chat and a
 microphone. None of it stops the game or waits for a turn.
 
-- **React** pulls one of six faces over your tray on both phones. Tap to
-  choose one, or hold, slide to it and let go.
-- **Chat** opens by a tap. Hold it instead and eight lines come up over your
+- **React** shows one of six emoji over your tray on both phones. Tap to
+  choose one, or hold, slide to it and let go. **Settings** changes which six,
+  to any emoji there is.
+- **Chat** opens by a tap. Hold it instead and the lines you say most come up over your
   finger ("Kya shot tha!", "Ek aur board?" and so on): slide to one and let
-  go, and it is said.
+  go, and it is said. **Settings** changes, removes or adds to them, up to ten.
 - **The microphone** records for as long as you hold it, up to 15 seconds,
   and sends when you let go. Slide to the left first to throw the recording
   away. The first time, Android asks whether the app may use the microphone;
@@ -107,7 +110,8 @@ drops is sent again when it is back.
 
 A voice note from your friend plays as it arrives, unless the phone is on
 silent; **Settings** can make them wait to be tapped. If your friend has a
-version from before 0.6.0 the two of you can still play, but not talk.
+version from before 0.6.0 the two of you can still play, but not talk. A
+0.6.0 knows only the first six emoji, and gets any other as a chat message.
 
 ## The rules, and settings
 
@@ -393,8 +397,13 @@ rest.
   that moment. Otherwise they see their opponent as away.
 - The app can only update itself from 0.3.0 on. Earlier versions have to be
   replaced by hand, once.
-- Invite links (`carrom://join/...`) open the app where the chat app makes
-  them tappable. Many do not, which is why copy and paste is the main route.
+- An invite is a link to a page on
+  [ankit705yadav.github.io](https://github.com/ankit705yadav/ankit705yadav.github.io).
+  Android gives it straight to the app, because that site holds a file naming
+  the app and the key it is signed with. An app signed with another key, such
+  as a debug build, only gets the page, and its **Open the game** button. The
+  invite itself is behind the `#` in the link, which a browser does not send,
+  so the site never sees it. The older `carrom://join/...` links still work.
 - Two players only. No computer opponent, no matchmaking with strangers.
 
 ## How it was made
@@ -404,4 +413,5 @@ rest.
 ## Licence
 
 MIT. See `LICENSE`. The typeface and the recordings keep their own, in
-`licenses/`.
+`licenses/`. The code for the camera is made with
+[ZXing](https://github.com/zxing/zxing), under the Apache License 2.0.

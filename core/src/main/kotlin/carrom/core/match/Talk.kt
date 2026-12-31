@@ -2,7 +2,7 @@ package carrom.core.match
 
 import carrom.core.net.Caps
 import carrom.core.net.Chat
-import carrom.core.net.Face
+import carrom.core.net.Emoji
 import carrom.core.net.Msg
 import carrom.core.net.Pace
 import carrom.core.net.Piece
@@ -47,7 +47,7 @@ class Talk internal constructor(
     interface Listener {
         /** A new line, from either player. The sound of a note is there already. */
         fun onSaid(line: ChatLine) {}
-        fun onReacted(mine: Boolean, face: Face) {}
+        fun onReacted(mine: Boolean, emoji: String) {}
 
         /** Whether talking is possible, or whether a line has arrived, may have changed. */
         fun onTalkChanged() {}
@@ -120,10 +120,14 @@ class Talk internal constructor(
         return utter(ChatLine(mine = true, Random.nextInt(), VoiceNote.label(ms), ms), sound)
     }
 
-    fun react(face: Face): Boolean {
+    /** React with one emoji. To a build that would show nothing for it, it goes as something said. */
+    fun react(emoji: String): Boolean {
+        if (!Emoji.isOne(emoji)) return false
+        val old = Emoji.OLD.indexOf(emoji)
+        if (old < 0 && !both(Caps.EMOJI)) return say(emoji)
         if (!canTalk || !myPace.take()) return false
-        send(Msg.React(face.ordinal))
-        listener?.onReacted(true, face)
+        send(Msg.React(old, emoji))
+        listener?.onReacted(true, emoji)
         return true
     }
 
@@ -220,8 +224,8 @@ class Talk internal constructor(
                 push()
             }
             is Msg.React -> {
-                val face = Face.entries.getOrNull(msg.face)
-                if (face != null && theirPace.take()) listener?.onReacted(false, face) else refused++
+                val emoji = Emoji.read(msg.face, if (caps and Caps.EMOJI != 0) msg.emoji else "")
+                if (emoji != null && theirPace.take()) listener?.onReacted(false, emoji) else refused++
             }
             is Msg.Note -> onNote(msg)
             else -> Unit

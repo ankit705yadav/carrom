@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import app.carrom.p2p.data.Invite
 import app.carrom.p2p.data.Mode
 import app.carrom.p2p.game.BoardLayout
 import app.carrom.p2p.game.BoardView
@@ -800,6 +801,8 @@ private fun Lobby(
 ) {
     controller.revision
     var copied by remember { mutableStateOf(false) }
+    var showing by rememberSaveable { mutableStateOf(false) }
+    if (showing && ticket != null) CodeDialog(Invite.link(ticket), onDone = { showing = false })
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
         LinkButton("Close this game", onClose)
         Spacer(Modifier.height(12.dp))
@@ -822,7 +825,7 @@ private fun Lobby(
             }
             else -> {
                 Text(
-                    "Send the invite through any chat app, then come back to this screen. " +
+                    "Send the invite through any chat app and come back to this screen, or show its code to a friend beside you. " +
                         "The game starts when your friend joins.",
                     style = Type.Body,
                     color = Ink.Quiet,
@@ -830,10 +833,13 @@ private fun Lobby(
                 Spacer(Modifier.height(28.dp))
                 MainButton("Share invite", onClick = { onShare(ticket) })
                 Spacer(Modifier.height(12.dp))
-                OtherButton(if (copied) "Invite copied" else "Copy invite", onClick = {
-                    onCopy(ticket)
-                    copied = true
-                })
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OtherButton("Show code", onClick = { showing = true }, modifier = Modifier.weight(1f))
+                    OtherButton(if (copied) "Copied" else "Copy", onClick = {
+                        onCopy(ticket)
+                        copied = true
+                    }, modifier = Modifier.weight(1f))
+                }
                 Spacer(Modifier.height(28.dp))
                 if (controller.otherVersionCalled) {
                     Text(OTHER_VERSION, style = Type.Body, color = Ink.Marigold)

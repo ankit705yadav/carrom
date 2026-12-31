@@ -3,6 +3,7 @@ package app.carrom.p2p.ui
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -59,7 +60,8 @@ fun Modifier.choice(menu: HoldMenu, n: Int): Modifier = onGloballyPositioned { m
 
 /**
  * Hold to open [menu] and let go to choose, or tap for [onTap]. The gesture
- * belongs to the button it began on, wherever the finger goes.
+ * belongs to the button it began on, wherever the finger goes, and is never
+ * the phone's own swipe back from the edge of the screen.
  */
 fun Modifier.holds(menu: HoldMenu, enabled: Boolean, onTap: () -> Unit, onChoose: (Int) -> Unit): Modifier = composed {
     val view = LocalView.current
@@ -67,7 +69,7 @@ fun Modifier.holds(menu: HoldMenu, enabled: Boolean, onTap: () -> Unit, onChoose
     val choose by rememberUpdatedState(onChoose)
     val on by rememberUpdatedState(enabled)
     val where = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    onGloballyPositioned { where[0] = it }.pointerInput(menu) {
+    systemGestureExclusion().onGloballyPositioned { where[0] = it }.pointerInput(menu) {
         awaitEachGesture {
             val down = awaitFirstDown()
             down.consume()

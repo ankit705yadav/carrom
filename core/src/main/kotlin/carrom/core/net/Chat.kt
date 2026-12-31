@@ -1,15 +1,5 @@
 package carrom.core.net
 
-/** The faces a player can pull. They travel by position, so add new ones at the end. */
-enum class Face(val emoji: String, val says: String) {
-    THUMB("\uD83D\uDC4D", "Thumbs up"),
-    PLEASE("\uD83D\uDE4F", "Please"),
-    LAUGH("\uD83D\uDE02", "Laughing"),
-    WOW("\uD83D\uDE2E", "Surprised"),
-    CRY("\uD83D\uDE2D", "Crying"),
-    ANGRY("\uD83D\uDE21", "Angry"),
-}
-
 object Chat {
     const val MAX = 140
 

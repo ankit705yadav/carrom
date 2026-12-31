@@ -12,12 +12,13 @@ import app.carrom.p2p.data.MatchStore
 import app.carrom.p2p.data.Mode
 import app.carrom.p2p.data.SavedMatch
 import app.carrom.p2p.data.SelfCheck
+import app.carrom.p2p.data.Sayings
 import app.carrom.p2p.data.Senses
 import app.carrom.p2p.data.Updater
 import app.carrom.p2p.game.GameController
 import app.carrom.p2p.game.Lesson
 import app.carrom.p2p.game.TestScript
-import carrom.core.net.Face
+import carrom.core.net.Emoji
 import carrom.net.IrohTransport
 
 enum class Screen { HOME, JOIN, HOW_TO_PLAY, SETTINGS, GAME }
@@ -35,6 +36,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val updater = Updater(app, viewModelScope)
     val selfCheck = SelfCheck(app, viewModelScope)
     val senses = Senses(app)
+    val sayings = Sayings(app)
 
     var screen by mutableStateOf(Screen.HOME)
         private set
@@ -182,13 +184,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** [mode] is say, with the [text] to say, react, with the number of a face, or speak, with how many milliseconds to record. */
+    /** [mode] is say, with the [text] to say, react, with the number of one in [Emoji.OLD], or speak, with how many milliseconds to record. */
     fun talkForTest(mode: String, text: String) {
         if (!TESTING) return
         val talking = controller?.talking ?: return
         when (mode) {
             "say" -> talking.say(text)
-            "react" -> text.toIntOrNull()?.let(Face.entries::getOrNull)?.let(talking::react)
+            "react" -> text.toIntOrNull()?.let(Emoji.OLD::getOrNull)?.let(talking::react)
             "speak" -> talking.recordForTest(text.toLongOrNull() ?: return)
         }
     }
@@ -202,6 +204,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             test = test,
             report = TESTING,
             senses = senses,
+            sayings = sayings,
         )
         controller = next
         screen = Screen.GAME

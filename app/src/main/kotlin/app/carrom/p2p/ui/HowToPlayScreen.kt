@@ -47,8 +47,8 @@ private val Sections = listOf(
         "The winner scores a point for each coin the loser still has on the board, " +
         "and three more if the winner was the one who covered the queen. " +
         "On the next board the other player is white and breaks.",
-    "Playing a friend" to "Tap Create game and send the invite through any chat app. " +
-        "Your friend copies it, opens this app, and taps Join game, then Paste invite. " +
+    "Playing a friend" to "Tap Create game and send the invite through any chat app, or show its code to a friend beside you. " +
+        "Your friend taps the link in it, or points their camera at the code. " +
         "The two phones talk to each other directly and nothing is stored anywhere else. " +
         "If either of you switches apps, the game waits and picks up where it stopped. " +
         "If one of you taps Leave, the other is told, and the one who created the game can let somebody else take the seat.",

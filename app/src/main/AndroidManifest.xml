@@ -37,6 +37,16 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="carrom" android:host="join" />
             </intent-filter>
+            <!-- https://ankit705yadav.github.io/carrom/#<invite>. That site says this app may open it, which Android checks on installing. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="ankit705yadav.github.io" />
+                <data android:path="/carrom" />
+                <data android:path="/carrom/" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

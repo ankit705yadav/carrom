@@ -68,12 +68,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import app.carrom.p2p.game.Bubble
-import app.carrom.p2p.game.QUICK_LINES
 import app.carrom.p2p.game.Talking
 import app.carrom.p2p.game.watch
 import carrom.core.match.ChatLine
 import carrom.core.net.Chat
-import carrom.core.net.Face
+import carrom.core.net.Emoji
 import carrom.core.net.VoiceNote
 
 /**
@@ -92,10 +91,10 @@ fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, onChat
     val slide = remember { Slide() }
     val recording = talking.recordingSince != 0L
     val pull = { n: Int ->
-        talking.react(Face.entries[n])
+        talking.reactions.getOrNull(n)?.let(talking::react)
         pinned = false
     }
-    val fit = linesFor(room)
+    val fit = linesFor(talking.lines, room)
     val high = max(if (compact) 48.dp else 52.dp, LocalDensity.current.run { Type.Label.lineHeight.toDp() } + 10.dp)
     if (pinned) BackHandler { pinned = false }
 
@@ -123,8 +122,8 @@ fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, onChat
                                 if (can) pinned = !pinned else talking.tell(talking.silence())
                                 true
                             }
-                            customActions = Face.entries.mapIndexed { n, face ->
-                                CustomAccessibilityAction("Send ${face.says}") {
+                            customActions = talking.reactions.mapIndexed { n, emoji ->
+                                CustomAccessibilityAction("Send $emoji") {
                                     pull(n)
                                     true
                                 }
@@ -133,7 +132,7 @@ fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, onChat
                         .padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FaceView(Face.LAUGH, 34.dp)
+                    EmojiView(Emoji.OLD[2], 34.dp)
                     if (worded) Text("React", style = Type.Label, color = Ink.Ivory, modifier = Modifier.padding(start = 6.dp, end = 5.dp, top = 3.dp))
                 }
                 ChatStrip(
@@ -142,7 +141,7 @@ fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, onChat
                         .weight(1f)
                         .fillMaxHeight()
                         .lacquer(14.dp)
-                        .holds(lines, can, onTap = onChat, onChoose = { n -> fit.getOrNull(n)?.let(talking::say) }),
+                        .holds(lines, can && fit.isNotEmpty(), onTap = onChat, onChoose = { n -> fit.getOrNull(n)?.let(talking::say) }),
                     onChat,
                 )
             }
@@ -151,8 +150,8 @@ fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, onChat
 
         // Laid over whatever is above the bar, which keeps its place.
         val lift = high + 14.dp
-        if (pinned || faces.held) Above(lift) { Faces(faces, pull, Modifier.align(Alignment.BottomStart)) }
-        if (lines.held) Above(lift) { Lines(lines, fit, Modifier.align(Alignment.BottomCenter)) }
+        if (pinned || faces.held) Above(lift) { Faces(faces, talking.reactions, pull, Modifier.align(Alignment.BottomStart)) }
+        if (lines.held && fit.isNotEmpty()) Above(lift) { Lines(lines, fit, Modifier.align(Alignment.BottomCenter)) }
         if (talking.hint != null && !lines.held && !faces.held) Above(lift) { HintView(talking, Modifier.align(Alignment.BottomEnd)) }
     }
 }
@@ -180,14 +179,14 @@ private fun ChatStrip(talking: Talking, friend: String, modifier: Modifier, onCh
                 onChat()
                 true
             }
-            if (can) customActions = QUICK_LINES.map { line -> CustomAccessibilityAction("Say $line") { talking.say(line) } }
+            if (can) customActions = talking.lines.map { line -> CustomAccessibilityAction("Say $line") { talking.say(line) } }
         }.padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("Chat", style = Type.Label, color = Ink.Ivory, modifier = Modifier.padding(top = 3.dp))
         Spacer(Modifier.width(10.dp))
         Text(
-            if (last == null) "Hold for quick lines" else "${if (last.mine) "You" else friend}: ${last.text}",
+            if (last != null) "${if (last.mine) "You" else friend}: ${last.text}" else if (talking.lines.isEmpty()) "" else "Hold for quick lines",
             style = Type.Small,
             color = Ink.Quiet,
             maxLines = 1,
@@ -208,9 +207,9 @@ private fun ChatStrip(talking: Talking, friend: String, modifier: Modifier, onCh
 
 /** The six faces in a row: to slide along while the button is held, or to tap after it was tapped. */
 @Composable
-private fun Faces(menu: HoldMenu, onPull: (Int) -> Unit, modifier: Modifier) {
+private fun Faces(menu: HoldMenu, reactions: List<String>, onPull: (Int) -> Unit, modifier: Modifier) {
     Row(modifier.widthIn(max = 400.dp).fillMaxWidth().lacquer(18.dp, lifted = true).padding(horizontal = 8.dp, vertical = 6.dp)) {
-        Face.entries.forEachIndexed { n, face ->
+        reactions.forEachIndexed { n, emoji ->
             val grown by animateFloatAsState(if (menu.over == n) 1.55f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), label = "face")
             Box(
                 Modifier
@@ -219,7 +218,7 @@ private fun Faces(menu: HoldMenu, onPull: (Int) -> Unit, modifier: Modifier) {
                     .choice(menu, n)
                     .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) { onPull(n) }
                     .clearAndSetSemantics {
-                        contentDescription = "Send ${face.says}"
+                        contentDescription = "Send $emoji"
                         role = Role.Button
                         onClick {
                             onPull(n)
@@ -229,8 +228,8 @@ private fun Faces(menu: HoldMenu, onPull: (Int) -> Unit, modifier: Modifier) {
                 contentAlignment = Alignment.Center,
             ) {
                 // Up and out from under the fingertip.
-                FaceView(
-                    face, 38.dp,
+                EmojiView(
+                    emoji, 38.dp,
                     Modifier.graphicsLayer {
                         scaleX = grown
                         scaleY = grown
@@ -247,8 +246,8 @@ private fun lineHeight(): Dp = max(46.dp, LocalDensity.current.run { Type.Body.l
 
 /** As many of the lines as there is room for, from the top down. Those nearest the thumb stay. */
 @Composable
-private fun linesFor(room: Dp): List<String> =
-    QUICK_LINES.take(((room - 40.dp) / lineHeight()).toInt().coerceAtLeast(1)).asReversed()
+private fun linesFor(lines: List<String>, room: Dp): List<String> =
+    lines.take(((room - 40.dp) / lineHeight()).toInt().coerceAtLeast(1)).asReversed()
 
 @Composable
 private fun Lines(menu: HoldMenu, lines: List<String>, modifier: Modifier) {
@@ -269,13 +268,13 @@ private fun Lines(menu: HoldMenu, lines: List<String>, modifier: Modifier) {
     }
 }
 
-/** A face as the phone draws it in any message. Its size does not follow the size of the text. */
+/** An emoji as the phone draws it in any message. Its size does not follow the size of the text. */
 @Composable
-private fun FaceView(face: Face, size: Dp, modifier: Modifier = Modifier) {
+internal fun EmojiView(emoji: String, size: Dp, modifier: Modifier = Modifier) {
     val high = LocalDensity.current.run { (size * 0.80f).toSp() }
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         Text(
-            face.emoji, fontSize = high, lineHeight = high, softWrap = false, overflow = TextOverflow.Visible,
+            emoji, fontSize = high, lineHeight = high, softWrap = false, overflow = TextOverflow.Visible,
             modifier = Modifier.wrapContentSize(unbounded = true).clearAndSetSemantics {},
         )
     }
@@ -295,12 +294,12 @@ fun BubbleView(talking: Talking, bubble: Bubble, name: String, modifier: Modifie
                 }
                 .clearAndSetSemantics {
                     liveRegion = LiveRegionMode.Polite
-                    contentDescription = "$name: ${bubble.face?.says ?: bubble.text}"
+                    contentDescription = "$name: ${bubble.emoji ?: bubble.text}"
                 },
         ) {
-            val face = bubble.face
-            if (face != null) {
-                FaceView(face, 92.dp)
+            val emoji = bubble.emoji
+            if (emoji != null) {
+                EmojiView(emoji, 92.dp)
             } else if (bubble.note != null) {
                 val playing = watch(talking) { it.playing == bubble.note }
                 NoteView(playing, { talking.heard }, bubble.note.note, Ink.PlumDeep, Modifier.width(168.dp).slip(16.dp).padding(horizontal = 14.dp, vertical = 5.dp))
@@ -390,7 +389,7 @@ fun ChatPanel(
         val hint = talking.hint
         if (!can) Text(silence, style = Type.Small, color = Ink.Marigold, modifier = Modifier.padding(top = 8.dp))
         else if (hint != null) HintView(talking, Modifier.padding(top = 8.dp))
-        else if (draft.isEmpty() && !recording) Quick(talking::say)
+        else if (draft.isEmpty() && !recording && talking.lines.isNotEmpty()) Quick(talking.lines, talking::say)
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 OutlinedTextField(
@@ -475,9 +474,9 @@ private fun Said(talking: Talking, friend: String, line: ChatLine, newest: Boole
 
 /** The lines most often said, to be tapped while nothing is being written. */
 @Composable
-private fun Quick(onSay: (String) -> Unit) {
+private fun Quick(lines: List<String>, onSay: (String) -> Unit) {
     LazyRow(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(QUICK_LINES) { line ->
+        items(lines) { line ->
             Box(Modifier.heightIn(min = 48.dp).clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) { onSay(line) }, contentAlignment = Alignment.Center) {
                 Text(line, style = Type.Small, color = Ink.Ivory, maxLines = 1, modifier = Modifier.lacquer(18.dp).padding(horizontal = 14.dp, vertical = 9.dp))
             }

@@ -14,7 +14,7 @@ import carrom.core.match.Bot
 import carrom.core.match.MatchSession
 import carrom.core.match.Rng
 import carrom.core.net.Caps
-import carrom.core.net.Face
+import carrom.core.net.Emoji
 import carrom.core.net.MemoryLink
 import carrom.core.net.Msg
 import carrom.core.net.Protocol
@@ -141,8 +141,8 @@ object Showcase {
             other.talk.say("Queen meri hai, dekhna. One more shot like that and this board is finished.")
         }
         "faces" -> online(context, mid()) { table, other ->
-            table.talking?.react(Face.LAUGH)
-            other.talk.react(Face.ANGRY)
+            table.talking?.react(Emoji.OLD[2])
+            other.talk.react("\uD83D\uDD25")
         }
         "note" -> online(context, mid()) { _, other -> other.talk.speak(silence(6)) }
         "chat" -> online(context, mid()) { table, other -> converse(table, other) }

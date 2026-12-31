@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -72,6 +73,8 @@ fun StrikerSlider(controller: GameController, far: Boolean = false, compact: Boo
                     }
                 }
             }
+            // The rails end near the edges of the screen, where the phone would take a finger for the swipe back.
+            .then(if (active) Modifier.systemGestureExclusion() else Modifier)
             .pointerInput(controller, far) {
                 val thumb = THUMB_DP.dp.toPx() / 2f
                 val inset = thumb + EDGE_DP.dp.toPx()

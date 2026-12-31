@@ -166,10 +166,10 @@ sealed class Msg {
     @SerialName("heard")
     class Heard(val ref: Int) : Msg()
 
-    /** [face] is a position in [Face]. */
+    /** [face] is the position of [emoji] in [Emoji.OLD], for a build that knows no other, or -1. See [Emoji.read]. */
     @Serializable
     @SerialName("react")
-    class React(val face: Int) : Msg()
+    class React(val face: Int, val emoji: String = "") : Msg()
 }
 
 /** Why a host turns a caller away for good. */
@@ -192,7 +192,10 @@ object Caps {
     /** Plays voice notes. */
     const val VOICE = 2
 
-    const val ALL = TALK or VOICE
+    /** Shows any emoji as a reaction. Without it, only those in [Emoji.OLD]. */
+    const val EMOJI = 4
+
+    const val ALL = TALK or VOICE or EMOJI
 }
 
 object Names {

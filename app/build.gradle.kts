@@ -118,6 +118,7 @@ dependencies {
     implementation(project(":net"))
     implementation(libs.iroh.android)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.zxing)
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

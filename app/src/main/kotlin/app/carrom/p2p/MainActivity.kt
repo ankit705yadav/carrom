@@ -78,9 +78,8 @@ class MainActivity : ComponentActivity() {
             model.runTest(test, intent.getStringExtra("ticket"), script)
             return
         }
-        if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme == Invite.SCHEME) {
-            model.openInvite(intent.dataString)
-        }
+        // Only invites get here: see the filters in the manifest.
+        if (intent.action == Intent.ACTION_VIEW) model.openInvite(intent.dataString)
     }
 
     private fun shareInvite(ticket: String) {
@@ -110,7 +109,7 @@ private fun App(model: AppViewModel, onShare: (String) -> Unit, onCopy: (String)
         }
         Screen.SETTINGS -> {
             BackHandler { model.show(Screen.HOME) }
-            SettingsScreen(model.name, model.updater, model.selfCheck, model.senses, onName = model::changeName, onBack = { model.show(Screen.HOME) })
+            SettingsScreen(model.name, model.updater, model.selfCheck, model.senses, model.sayings, onName = model::changeName, onBack = { model.show(Screen.HOME) })
         }
         // Keyed, so that a panel left open in one game is not open in the next.
         Screen.GAME -> if (controller != null) key(controller) {
