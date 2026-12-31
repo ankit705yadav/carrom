@@ -82,7 +82,7 @@ class GameController(
     /** A connection made up for looking at the screens, in place of a real one. */
     link: Link? = null,
     /** What the player wants to hear and feel. Without it the table is silent and still. */
-    senses: Senses? = null,
+    val senses: Senses? = null,
     sayings: Sayings? = null,
 ) : MatchSession.Listener, World.Events {
 
@@ -127,6 +127,9 @@ class GameController(
 
     /** What the two players say to each other, or null when they share one phone. */
     val talking: Talking? = if (mode == Mode.LOCAL) null else Talking(app, session, senses, sayings, sfx, report)
+
+    /** Whether a player new to the buttons may be shown how they work. A script knows already. */
+    val teaches: Boolean get() = test == null
 
     /** Changes every frame something on the board needs redrawing. */
     var tick by mutableLongStateOf(0L)

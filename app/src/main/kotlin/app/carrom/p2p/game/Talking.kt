@@ -108,6 +108,13 @@ class Talking(
     val reactions: List<String> get() = sayings?.reactions ?: Reactions.FIRST
     val lines: List<String> get() = sayings?.lines ?: Lines.FIRST
 
+    /** What to show next of holding and sliding, or 2 when there is nothing left to show. */
+    val taught: Int get() = sayings?.taught ?: 2
+
+    fun learned(step: Int) {
+        sayings?.learned(step)
+    }
+
     fun bubble(mine: Boolean): Bubble? = bubbles[if (mine) 0 else 1]
 
     fun openChat(open: Boolean) {
@@ -156,6 +163,20 @@ class Talking(
         revision++
     }
 
+    /** It was all read before this app was closed, so nothing pops up and nothing counts as new. */
+    override fun onRecalled() {
+        if (report) Log.i(GameController.TEST_TAG, "recalled refs=${talk.chat.joinToString(",") { it.ref.toString() }}")
+        revision++
+    }
+
+    override fun onFetched(line: ChatLine, sound: ByteArray?) {
+        if (line != fetching) return
+        fetching = null
+        // Whoever has gone to another app has not asked to hear it there.
+        if (sound == null) tell(if (talk.canSpeak) GONE else silence()) else if (visible) player.play(line, sound)
+        revision++
+    }
+
     override fun onReacted(mine: Boolean, emoji: String) {
         bubbles[if (mine) 0 else 1] = Bubble("", emoji, FACE_NANOS)
         if (!mine) pop(Sound.FACE)
@@ -167,6 +188,7 @@ class Talking(
         // Whoever took the other seat has not said any of this.
         if (talk.chat.isEmpty()) {
             unread = 0
+            fetching = null
             bubbles.fill(null)
             player.stop()
         }
@@ -203,6 +225,10 @@ class Talking(
     /** The note being played, and how much of it has been heard. */
     val playing: ChatLine? get() = player.line
     var heard by mutableFloatStateOf(0f)
+        private set
+
+    /** The old note that was tapped, while its sound is on the way from the other phone. */
+    var fetching: ChatLine? = null
         private set
 
     fun tell(text: String, settings: Boolean = false) {
@@ -276,7 +302,13 @@ class Talking(
     /** Play a note from the chat, or stop it if it is the one being played. */
     fun play(line: ChatLine) {
         if (player.line == line) return player.stop()
-        talk.soundOf(line)?.let { player.play(line, it) }
+        val sound = talk.soundOf(line)
+        fetching = null
+        when {
+            sound != null -> player.play(line, sound)
+            talk.fetch(line) -> fetching = line
+            else -> tell(if (talk.canSpeak) GONE else silence())
+        }
         revision++
     }
 
@@ -305,6 +337,7 @@ class Talking(
         const val WORDS_NANOS = 4_500_000_000L
         const val FACE_NANOS = 2_600_000_000L
         const val HINT_NANOS = 4_000_000_000L
+        const val GONE = "Neither phone has the sound of that one any more."
         const val TOO_MUCH = "That was a lot at once. Wait a few seconds and try again."
     }
 }

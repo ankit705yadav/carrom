@@ -24,8 +24,9 @@ OUT=${1:?where to put the pictures}; shift
 STATES=("$@")
 [ $# -gt 0 ] || STATES=(home name join howto learn1 learn2 learn3 learn4 settings reaction line update updating updatefail lobby code lobbyother joining full ended differ
     break mid aim soft roll carry foul queen theirs away left free won lost again ask pass passfar names
-    words faces note chat chatempty record older
+    words faces note chat chatempty chatover chatface recalled teach teachlines sound record older
     words@small chat@small chat@text200 words@text200 chat@tablet
+    teach@small teachlines@small teachlines@text200 teachlines@tablet sound@text200
     mid@small pass@small home@small lobby@small mid@text130 names@text200 home@text200 settings@text200 mid@tablet pass@tablet home@tablet)
 SERIAL=${SERIAL:-$(timeout 10 "$ADB_BIN" devices | awk 'NR>1 && $2=="device" {print $1}' | head -1)}
 [ -n "$SERIAL" ] || { echo "no device attached"; exit 2; }
@@ -68,6 +69,7 @@ for s in "${STATES[@]}"; do
     from=$state; tap=
     case $state in
         ask) from=mid tap=Leave ;;
+        sound) from=mid tap="Sound, on" ;;
         code) from=lobby tap="Show code" ;;
         line) from=settings tap="Kya shot tha!" ;;
         reaction) from=settings tap="Change &#128591;" ;;
@@ -75,7 +77,7 @@ for s in "${STATES[@]}"; do
     [ -z "$tap" ] || { FRESH=1; adb shell am force-stop $PKG; }
     adb shell am start -n $PKG/.MainActivity --es show "$from" >/dev/null 2>&1
     [ -z "$FRESH" ] || sleep 1.8
-    FRESH=; case $state in name|ask|code|line|reaction) FRESH=1 ;; esac
+    FRESH=; case $state in name|ask|sound|code|line|reaction) FRESH=1 ;; esac
     [ "$from" = "$state" ] || [ "$from" != settings ] || adb shell 'set -- $(wm size | tail -1 | grep -o "[0-9]*"); input swipe $(($1/2)) $(($2*3/4)) $(($1/2)) $(($2/4)) 600'
     [ -z "$tap" ] || { sleep 1.5; adb shell "uiautomator dump /sdcard/look.xml >/dev/null; cat /sdcard/look.xml; rm /sdcard/look.xml" | tr '>' '\n' |
             grep -F "=\"$tap\"" | grep -o 'bounds="[^"]*"' | tail -1 | grep -o '[0-9]*' | paste -sd' ' |

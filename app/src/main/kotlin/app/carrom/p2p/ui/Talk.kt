@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -47,8 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -74,16 +78,18 @@ import carrom.core.match.ChatLine
 import carrom.core.net.Chat
 import carrom.core.net.Emoji
 import carrom.core.net.VoiceNote
+import kotlinx.coroutines.delay
 
 /**
  * Along the near edge of the table in a game with a friend: a face to pull,
  * the chat, and the microphone. Each can be held. The faces and the lines
  * most often said open over the finger, which slides to one and lets go, and
  * the microphone listens for as long as it is held. [room] is how much of the
- * screen lies above.
+ * screen lies above. If the time is right to [teach], a player new to this is
+ * shown it once.
  */
 @Composable
-fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, onChat: () -> Unit) {
+fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, teach: Boolean, onChat: () -> Unit) {
     var pinned by rememberSaveable { mutableStateOf(false) }
     val can = watch(talking) { it.talk.canTalk }
     val faces = rememberHoldMenu { talking.felt }
@@ -98,9 +104,25 @@ fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, onChat
     val high = max(if (compact) 48.dp else 52.dp, LocalDensity.current.run { Type.Label.lineHeight.toDp() } + 10.dp)
     if (pinned) BackHandler { pinned = false }
 
+    // What is being taught, or -1.
+    val next = talking.taught.takeIf { teach && can && !recording && (it == 0 || it == 1 && fit.isNotEmpty()) } ?: -1
+    val lesson by produceState(-1, next) {
+        // Whatever was just sent is seen first.
+        value = -1
+        if (next >= 0) delay(1_300)
+        value = next
+    }
+    val demo = remember(lesson) { HoldMenu { false } }
+    val hand = remember(lesson) { Hand() }
+    var faceAt by remember { mutableStateOf(Rect.Zero) }
+    var chatAt by remember { mutableStateOf(Rect.Zero) }
+    val busy = pinned || faces.held || lines.held
+    fun Modifier.asideFrom(step: Int) = if (lesson < 0 || lesson == step) this else alpha(0.3f)
+
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // The word goes when there is no room for it. The face says enough.
         val worded = maxWidth >= 380.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        if (lesson >= 0) Dimmed()
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 2.dp, bottom = if (compact) 4.dp else 8.dp).height(high),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -113,8 +135,13 @@ fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, onChat
                     Modifier
                         .fillMaxHeight()
                         .alpha(if (can) 1f else 0.55f)
+                        .asideFrom(0)
                         .lacquer(14.dp)
-                        .holds(faces, can, onTap = { if (can) pinned = !pinned else talking.tell(talking.silence()) }, onChoose = pull)
+                        .onGloballyPositioned { faceAt = it.boundsInRoot() }
+                        .holds(faces, can, onTap = { if (can) pinned = !pinned else talking.tell(talking.silence()) }) {
+                            pull(it)
+                            talking.learned(0)
+                        }
                         .clearAndSetSemantics {
                             role = Role.Button
                             contentDescription = "Send a reaction"
@@ -140,19 +167,29 @@ fun TalkBar(talking: Talking, friend: String, room: Dp, compact: Boolean, onChat
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .asideFrom(1)
                         .lacquer(14.dp)
-                        .holds(lines, can && fit.isNotEmpty(), onTap = onChat, onChoose = { n -> fit.getOrNull(n)?.let(talking::say) }),
+                        .onGloballyPositioned { chatAt = it.boundsInRoot() }
+                        .holds(lines, can && fit.isNotEmpty(), onTap = onChat) { n ->
+                            fit.getOrNull(n)?.let(talking::say)
+                            talking.learned(1)
+                        },
                     onChat,
                 )
             }
-            MicButton(talking, slide, high)
+            Box(Modifier.asideFrom(2)) { MicButton(talking, slide, high) }
         }
 
         // Laid over whatever is above the bar, which keeps its place.
         val lift = high + 14.dp
         if (pinned || faces.held) Above(lift) { Faces(faces, talking.reactions, pull, Modifier.align(Alignment.BottomStart)) }
         if (lines.held && fit.isNotEmpty()) Above(lift) { Lines(lines, fit, Modifier.align(Alignment.BottomCenter)) }
-        if (talking.hint != null && !lines.held && !faces.held) Above(lift) { HintView(talking, Modifier.align(Alignment.BottomEnd)) }
+        if (lesson >= 0 && !busy) {
+            val few = fit.takeLast(if (room < 420.dp) LINES_TAUGHT_LOW else LINES_TAUGHT)
+            Above(lift) { Teach(lesson, demo, talking.reactions, few, onDone = { talking.learned(lesson) }) }
+            HandView(hand, demo, from = { if (lesson == 0) faceAt else chatAt }, to = if (lesson == 0) 2 else (few.size - 2).coerceAtLeast(0))
+        }
+        if (talking.hint != null && lesson < 0 && !lines.held && !faces.held) Above(lift) { HintView(talking, Modifier.align(Alignment.BottomEnd)) }
     }
 }
 
@@ -207,7 +244,7 @@ private fun ChatStrip(talking: Talking, friend: String, modifier: Modifier, onCh
 
 /** The six faces in a row: to slide along while the button is held, or to tap after it was tapped. */
 @Composable
-private fun Faces(menu: HoldMenu, reactions: List<String>, onPull: (Int) -> Unit, modifier: Modifier) {
+internal fun Faces(menu: HoldMenu, reactions: List<String>, onPull: (Int) -> Unit, modifier: Modifier) {
     Row(modifier.widthIn(max = 400.dp).fillMaxWidth().lacquer(18.dp, lifted = true).padding(horizontal = 8.dp, vertical = 6.dp)) {
         reactions.forEachIndexed { n, emoji ->
             val grown by animateFloatAsState(if (menu.over == n) 1.55f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), label = "face")
@@ -242,7 +279,7 @@ private fun Faces(menu: HoldMenu, reactions: List<String>, onPull: (Int) -> Unit
 }
 
 @Composable
-private fun lineHeight(): Dp = max(46.dp, LocalDensity.current.run { Type.Body.lineHeight.toDp() } + 18.dp)
+internal fun lineHeight(): Dp = max(46.dp, LocalDensity.current.run { Type.Body.lineHeight.toDp() } + 18.dp)
 
 /** As many of the lines as there is room for, from the top down. Those nearest the thumb stay. */
 @Composable
@@ -250,7 +287,7 @@ private fun linesFor(lines: List<String>, room: Dp): List<String> =
     lines.take(((room - 40.dp) / lineHeight()).toInt().coerceAtLeast(1)).asReversed()
 
 @Composable
-private fun Lines(menu: HoldMenu, lines: List<String>, modifier: Modifier) {
+internal fun Lines(menu: HoldMenu, lines: List<String>, modifier: Modifier) {
     val each = lineHeight()
     Column(modifier.width(IntrinsicSize.Max).lacquer(18.dp, lifted = true).padding(8.dp)) {
         lines.forEachIndexed { n, line ->
@@ -377,7 +414,7 @@ fun ChatPanel(
             if (lines.isEmpty()) {
                 item {
                     Text(
-                        "Only you and $friend can read this. It goes straight from phone to phone, and is gone when the game is closed.",
+                        "Only you and $friend can read this. It goes straight from phone to phone, and is gone once you have both closed the game.",
                         style = Type.Body,
                         color = Ink.Quiet,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
@@ -468,6 +505,8 @@ private fun Said(talking: Talking, friend: String, line: ChatLine, newest: Boole
                     .padding(horizontal = 14.dp, vertical = 9.dp),
             )
         }
+        val coming = watch(talking) { it.fetching == line }
+        if (coming) Text("Getting it from $friend", style = Type.Small, color = Ink.Quiet, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
         if (going) Text("Sending", style = Type.Small, color = Ink.Quiet, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
     }
 }

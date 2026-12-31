@@ -170,7 +170,31 @@ sealed class Msg {
     @Serializable
     @SerialName("react")
     class React(val face: Int, val emoji: String = "") : Msg()
+
+    /** The sender's app has just been started and holds nothing of what was said in this match. */
+    @Serializable
+    @SerialName("recall")
+    class Recall : Msg()
+
+    /** The answer to [Recall]: what the sender still has, oldest first, but for what is on its way anyhow. */
+    @Serializable
+    @SerialName("past")
+    class Past(val lines: List<PastLine>) : Msg()
+
+    /** Asks for piece [n] of the sound of an old note. Whose it was is said by [mine], as the sender sees it. */
+    @Serializable
+    @SerialName("fetch")
+    class Fetch(val mine: Boolean, val ref: Int, val n: Int) : Msg()
+
+    /** The answer to [Fetch], or no [piece] if the sound is gone. */
+    @Serializable
+    @SerialName("sound")
+    class Sound(val mine: Boolean, val ref: Int, val piece: Piece? = null) : Msg()
 }
+
+/** Something said earlier, by the sender of this if it is [mine]. [note] is the length of a voice note in milliseconds, or 0. */
+@Serializable
+class PastLine(val mine: Boolean, val ref: Int, val text: String, val note: Int = 0)
 
 /** Why a host turns a caller away for good. */
 @Serializable
@@ -195,7 +219,10 @@ object Caps {
     /** Shows any emoji as a reaction. Without it, only those in [Emoji.OLD]. */
     const val EMOJI = 4
 
-    const val ALL = TALK or VOICE or EMOJI
+    /** Gives back what was said to a phone whose app was closed. */
+    const val HISTORY = 8
+
+    const val ALL = TALK or VOICE or EMOJI or HISTORY
 }
 
 object Names {

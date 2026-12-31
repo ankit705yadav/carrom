@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,6 +25,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +62,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import app.carrom.p2p.data.Lines
 import app.carrom.p2p.data.QrCode
 import app.carrom.p2p.data.Reactions
+import app.carrom.p2p.data.Senses
 import carrom.core.net.Emoji
 import carrom.core.net.Names
 import kotlin.math.floor
@@ -236,4 +240,38 @@ fun CodeDialog(link: String, onDone: () -> Unit) = Dialog(onDismissRequest = onD
         Spacer(Modifier.height(12.dp))
         OtherButton("Close", onDone, Modifier.padding(horizontal = 18.dp))
     }
+}
+
+/** The sounds, without leaving the game to turn them off. [voices] when there is a friend to send any. */
+@Composable
+fun SoundDialog(senses: Senses, voices: Boolean, onDone: () -> Unit) = AlertDialog(
+    onDismissRequest = onDone,
+    containerColor = Ink.Plum,
+    titleContentColor = Ink.Ivory,
+    textContentColor = Ink.Ivory,
+    title = { Text("Sound and touch", style = Type.Heading) },
+    text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Choice("Sounds of the game", senses.sounds, senses::chooseSounds)
+            Choice("A tick in your hand", senses.touch, senses::chooseTouch)
+            if (voices) Choice("Play voice notes as they arrive", senses.aloud, senses::chooseAloud)
+        }
+    },
+    confirmButton = { LinkButton("Done", onClick = onDone) },
+)
+
+/** Something that is on or off. The whole of the row can be tapped. */
+@Composable
+private fun Choice(text: String, on: Boolean, onChange: (Boolean) -> Unit) = Row(
+    Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(on, role = Role.Switch, onValueChange = onChange).padding(vertical = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Text(text, style = Type.Body, modifier = Modifier.weight(1f).padding(end = 14.dp))
+    Switch(
+        on, onCheckedChange = null,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Ink.PlumDeep, checkedTrackColor = Ink.Marigold, checkedBorderColor = Ink.Marigold,
+            uncheckedThumbColor = Ink.Quiet, uncheckedTrackColor = Ink.PlumDeep, uncheckedBorderColor = Ink.Quiet,
+        ),
+    )
 }

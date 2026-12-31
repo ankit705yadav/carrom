@@ -7,6 +7,8 @@ import app.carrom.p2p.data.MatchStore
 import app.carrom.p2p.data.Mode
 import app.carrom.p2p.data.Release
 import app.carrom.p2p.data.SavedMatch
+import app.carrom.p2p.data.Sayings
+import app.carrom.p2p.data.Senses
 import app.carrom.p2p.data.Update
 import app.carrom.p2p.game.GameController
 import app.carrom.p2p.game.Lesson
@@ -147,6 +149,24 @@ object Showcase {
         "note" -> online(context, mid()) { _, other -> other.talk.speak(silence(6)) }
         "chat" -> online(context, mid()) { table, other -> converse(table, other) }
         "chatempty" -> online(context, mid().also { it.toMove = BLACK }) { table, _ -> table.talking?.openChat(true) }
+        "chatover" -> online(context, over(BLACK)) { table, other ->
+            converse(table, other)
+            other.requestRematch()
+        }
+        "chatface" -> online(context, mid()) { table, other ->
+            table.talking?.openChat(true)
+            table.talking?.react(Emoji.OLD[2])
+            other.talk.react("\uD83D\uDD25")
+        }
+        // Back after the app was closed: the friend's phone still has what was said.
+        "recalled" -> online(context, mid(), before = listOf<(MatchSession, MatchSession) -> Unit>(
+            { _, other -> other.talk.say("Ek aur board?") },
+            { me, _ -> me.talk.say("Haan, chalo") },
+            { _, other -> other.talk.speak(silence(6)) },
+            { me, _ -> me.talk.say("Kya shot tha!") },
+        )) { table, _ -> table.talking?.openChat(true) }
+        "teach" -> online(context, mid().also { it.toMove = BLACK }, teach = 0)
+        "teachlines" -> online(context, mid().also { it.toMove = BLACK }, teach = 1)
         "record" -> online(context, mid()) { table, _ -> table.talking?.recordForTest(12_000) }
         "older" -> online(context, mid(), theirCaps = Caps.NONE) { table, _ -> table.talking?.say("Hello?") }
         "theirs" -> online(context, mid().also { it.toMove = BLACK }) { _, other -> other.aim(6.0, 38.0, -120.0, true) }
@@ -235,10 +255,13 @@ object Showcase {
         s.points[s.seatOf(winner)] += s.lastPoints
     }
 
+    /** Not the player's own, which stay as they are. */
+    private fun senses(context: Context) = Senses(context, "showcase.senses").apply { chooseAloud(false) }
+
     private fun store(context: Context) = MatchStore(context, "showcase")
 
     private fun local(context: Context, state: GameState): GameController =
-        GameController(context, Mode.LOCAL, store(context), ByteArray(32), SavedMatch(Mode.LOCAL, state, null, null), null)
+        GameController(context, Mode.LOCAL, store(context), ByteArray(32), SavedMatch(Mode.LOCAL, state, null, null), null, senses = senses(context))
 
     /**
      * A game with a friend on a pretend network. [state] is the board to take
@@ -256,13 +279,16 @@ object Showcase {
         refuse: Refusal? = null,
         mine: String = "Asha",
         theirs: String = "Meera",
+        /** How much of the buttons this player has been shown. */
+        teach: Int = 2,
+        /** What this side and the friend said before this side's app was closed. */
+        before: List<(MatchSession, MatchSession) -> Unit> = emptyList(),
         then: (GameController, MatchSession) -> Unit = { _, _ -> },
     ): GameController {
         val link = MemoryLink()
         val host = mode == Mode.HOST
         val pretend = Pretend(link.a, host, if (state != null && host) seat else null)
         val saved = state?.let { SavedMatch(mode, it, "showcase", if (host) seat else null, theirs) }
-        val table = GameController(context, mode, store(context), ByteArray(32), saved, "showcase", name = mine, link = pretend)
         if (refuse != null) {
             // Somebody who answers only to say no.
             link.b.listener = object : Transport.Listener {
@@ -281,6 +307,21 @@ object Showcase {
                 caps = theirCaps,
             )
         }
+        if (before.isNotEmpty() && state != null) friend?.let { other ->
+            val me = MatchSession(if (host) SEAT_HOST else SEAT_GUEST, host, state.copy(), link.a)
+            link.a.connect()
+            link.b.connect()
+            link.pump()
+            for (what in before) {
+                what(me, other)
+                link.pump()
+            }
+            link.drop()
+            link.a.close()
+            link.b.close()
+        }
+        val table = GameController(context, mode, store(context), ByteArray(32), saved, "showcase", name = mine, link = pretend,
+            senses = senses(context), sayings = Sayings(context, "showcase.sayings").apply { teachFrom(teach) })
         wire = link
         line = pretend
         if (connect) link.b.connect()

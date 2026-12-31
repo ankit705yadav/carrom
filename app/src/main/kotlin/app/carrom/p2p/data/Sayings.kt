@@ -2,6 +2,7 @@ package app.carrom.p2p.data
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
@@ -12,8 +13,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
 /** The reactions and the lines this player keeps ready. The friend cannot tell which they are. */
-class Sayings(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("sayings", Context.MODE_PRIVATE)
+class Sayings(context: Context, file: String = "sayings") {
+    private val prefs = context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
 
     /** What opens when the reactions are held or tapped, from left to right. */
     var reactions by mutableStateOf(prefs.getString(REACTIONS, null)?.let(Reactions::read) ?: Reactions.FIRST)
@@ -22,6 +23,20 @@ class Sayings(context: Context) {
     /** The lines that open when the chat is held, the one nearest the thumb first. */
     var lines by mutableStateOf(prefs.getString(LINES, null)?.let(Lines::read) ?: Lines.FIRST)
         private set
+
+    /** How much has been shown of holding and sliding: 0 nothing, 1 the reactions, 2 the lines as well. */
+    var taught by mutableIntStateOf(prefs.getInt(TAUGHT, 0))
+        private set
+
+    /** Step [step] was seen or done, and is not shown again. */
+    fun learned(step: Int) {
+        if (taught == step) teachFrom(step + 1)
+    }
+
+    fun teachFrom(step: Int) {
+        taught = step
+        prefs.edit { putInt(TAUGHT, step) }
+    }
 
     /** Reaction [n] is [emoji] from now on. */
     fun changeReaction(n: Int, emoji: String) {
@@ -48,6 +63,7 @@ class Sayings(context: Context) {
     private companion object {
         const val REACTIONS = "reactions"
         const val LINES = "lines"
+        const val TAUGHT = "taught"
     }
 }
 

@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -38,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -63,7 +67,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import app.carrom.p2p.data.Invite
@@ -95,6 +101,7 @@ import carrom.core.sim.ownerOf
 import carrom.net.IrohTransport
 import carrom.net.IrohTransport.Status
 import kotlin.math.PI
+import kotlin.math.min
 import kotlin.math.sin
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -189,6 +196,7 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
     val top = 1 - bottom
     var details by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
+    var listening by rememberSaveable { mutableStateOf(false) }
     val stage = remember { Stage() }
     val talking = controller.talking
     val chatting = talking?.chatIsOpen == true
@@ -202,7 +210,7 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
         // With talk along the bottom a short screen has no line to spare for the notice, which goes to the top.
         val tight = compact && !wide && !local
         val bar: @Composable () -> Unit = {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 LinkButton("Leave", onLeave)
                 if (tight) {
                     // Always as high as three lines, so that the board does not change size with what is said here.
@@ -223,7 +231,8 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
                 }
                 // One of the two is enough there, and trouble with the connection comes first.
                 val well = session.connected
-                if (!tight || well) Text(
+                // And the longest sentences need the room of both.
+                if (!tight || well && notice(controller).length <= 60) Text(
                     "Board ${state.board}",
                     style = Type.Label,
                     color = Ink.Quiet,
@@ -238,12 +247,18 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
                         modifier = Modifier.clickable { details = !details }.padding(vertical = 12.dp),
                     )
                 }
+                controller.senses?.let { senses ->
+                    IconButton(if (senses.sounds) "Sound, on" else "Sound, off", onClick = { listening = true }, ink = Ink.Quiet) { speaker(it, senses.sounds) }
+                }
             }
             if (details && !local) Details(controller, status)
         }
         val board: @Composable (Modifier) -> Unit = { modifier ->
             Box(modifier, contentAlignment = Alignment.Center) {
-                BoardView(controller, Modifier.onGloballyPositioned { stage.board = it.boundsInRoot() })
+                BoardView(controller, Modifier.onGloballyPositioned {
+                    stage.board = it.boundsInRoot()
+                    stage.whole = it.size.width.toFloat()
+                })
                 when {
                     state.isOver -> BoardOver(controller, onLeave, onShare)
                     local -> Unit
@@ -262,7 +277,10 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
         }
         val room = maxHeight - 76.dp
         val talk: @Composable () -> Unit = {
-            if (talking != null) TalkBar(talking, nameOf(controller, top), room, compact, onChat = { talking.openChat(true) })
+            if (talking != null) TalkBar(talking, nameOf(controller, top), room, compact,
+                // The table goes dark for it, so never when there is something to do or to see there.
+                teach = controller.teaches && session.connected && session.synced && !state.isOver && !session.isRolling && !session.isLocalTurn() && !chatting && !details,
+                onChat = { talking.openChat(true) })
         }
         val words: @Composable () -> Unit = {
             Text(
@@ -278,9 +296,37 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
                     .padding(horizontal = 24.dp, vertical = if (compact) 2.dp else 4.dp),
             )
         }
-        if (wide) {
+        val chat: @Composable (Modifier) -> Unit = { modifier ->
+            if (talking != null) ChatPanel(
+                talking,
+                friend = nameOf(controller, top),
+                notice = aside(controller),
+                myTurn = session.isLocalTurn() && session.connected,
+                draft = draft,
+                onDraft = { draft = it },
+                onClose = { talking.openChat(false) },
+                modifier = modifier.padding(bottom = 6.dp),
+            )
+        }
+        if (chatting && !wide) {
+            val density = LocalDensity.current
+            // With the keyboard up there is no room for the board. The chat says when it is needed.
+            val typing = WindowInsets.ime.getBottom(density) > 0
+            // Enough for the buttons and the last things said, and the board has the rest.
+            val least = max(240.dp + density.run { Type.Body.lineHeight.toDp() } * 2.5f, maxHeight * 0.36f)
+            val widest = maxWidth - 4.dp
+            val highest = (maxHeight - least).coerceAtLeast(96.dp)
+            Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!typing) {
+                    BoardAside(controller, stage, nameOf(controller, top), widest, highest)
+                    Spacer(Modifier.height(4.dp))
+                }
+                chat(Modifier.weight(1f).fillMaxWidth())
+            }
+        } else if (wide) {
             Row(Modifier.fillMaxSize()) {
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+                // Over the board, for when a new player is shown the buttons and the rest goes dark.
+                Column(Modifier.zIndex(1f).weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
                     Column {
                         bar()
                         far(true)
@@ -291,7 +337,7 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
                         StrikerSlider(controller, compact = true, modifier = Modifier.padding(horizontal = 14.dp))
                         near(true)
                         Spacer(Modifier.height(6.dp))
-                        talk()
+                        Box(Modifier.zIndex(2f)) { talk() }
                     }
                 }
                 board(Modifier.fillMaxHeight().aspectRatio(1f).padding(4.dp))
@@ -313,25 +359,36 @@ private fun Table(controller: GameController, status: Status, onLeave: () -> Uni
             }
         }
         Carried(controller, stage, Modifier.fillMaxSize())
-        if (talking != null) AnimatedVisibility(
+        val besideBoard = Modifier.width(maxWidth - maxHeight).height((maxHeight * 0.72f).coerceAtMost(620.dp))
+        if (talking != null && wide) AnimatedVisibility(
             chatting,
-            Modifier.align(if (wide) Alignment.BottomStart else Alignment.BottomCenter).imePadding(),
+            Modifier.align(Alignment.BottomStart).imePadding(),
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
-        ) {
-            // On a wide screen it lies beside the board, and on a tall one over the near edge of it.
-            val size = if (wide) Modifier.width(maxWidth - maxHeight).height((maxHeight * 0.72f).coerceAtMost(620.dp))
-            else Modifier.fillMaxWidth().height((maxHeight * 0.52f).coerceIn(300.dp, 480.dp))
-            ChatPanel(
-                talking,
-                friend = nameOf(controller, top),
-                notice = notice(controller),
-                myTurn = session.isLocalTurn(),
-                draft = draft,
-                onDraft = { draft = it },
-                onClose = { talking.openChat(false) },
-                modifier = size.padding(bottom = 6.dp),
-            )
+        ) { chat(besideBoard) }
+    }
+    val senses = controller.senses
+    if (listening && senses != null) SoundDialog(senses, voices = !local, onDone = { listening = false })
+}
+
+/**
+ * The whole board over the chat, only to be watched: whoever wants to shoot
+ * closes the chat. It is the same picture as on the table made smaller, so
+ * nothing has to be painted again when the chat opens.
+ */
+@Composable
+private fun BoardAside(controller: GameController, stage: Stage, friend: String, widest: Dp, highest: Dp) {
+    val density = LocalDensity.current
+    val whole = if (stage.whole > 0f) density.run { stage.whole.toDp() } else widest
+    val far = min(widest / whole, highest / whole).coerceAtMost(1f)
+    // The trays are not on the screen, so nothing can fly to them.
+    SideEffect { stage.slots.fill(null) }
+    Box(Modifier.size(whole * far), contentAlignment = Alignment.Center) {
+        BoardView(controller, Modifier.requiredSize(whole).scale(far).onGloballyPositioned { stage.board = it.boundsInRoot() }, aim = false)
+        val talking = controller.talking ?: return@Box
+        for (mine in listOf(true, false)) {
+            val bubble = watch(talking) { it.bubble(mine) } ?: continue
+            BubbleView(talking, bubble, if (mine) "You" else friend, Modifier.align(if (mine) Alignment.BottomCenter else Alignment.TopCenter).padding(12.dp))
         }
     }
 }
@@ -355,6 +412,9 @@ private fun Spoken(talking: Talking?, mine: Boolean, name: String, from: Alignme
 internal class Stage {
     var origin = Offset.Zero
     var board = Rect.Zero
+
+    /** How wide the board is when it has the table to itself, in pixels. */
+    var whole = 0f
 
     /** By seat: the middle of each place in the tray, and how big a man lies there. */
     val slots = arrayOfNulls<List<Offset>>(2)
@@ -545,6 +605,18 @@ private fun notice(controller: GameController): String {
     return listOf(said, next).filter { it.isNotEmpty() }.joinToString(" ")
 }
 
+/** The same for the top of the chat, where the panels that stand on the board are not seen. */
+private fun aside(controller: GameController): String {
+    val session = controller.session
+    return when {
+        session.peerLeft -> "${friendFirst(controller)} left the game."
+        session.state.isOver -> winning(controller) + "." + if (session.remoteWantsRematch) " ${friendFirst(controller)} wants another." else ""
+        controller.seatFree -> "Waiting for a player."
+        !session.connected -> "${friendFirst(controller)} is away."
+        else -> notice(controller)
+    }
+}
+
 private fun describe(shot: ShotSummary, controller: GameController): String {
     val who = when {
         controller.mode == Mode.LOCAL -> if (controller.session.state.seatOf(shot.shooter) == SEAT_HOST) "Player 1" else "Player 2"
@@ -577,6 +649,15 @@ private fun Panel(content: @Composable () -> Unit) {
     ) { content() }
 }
 
+private fun winning(controller: GameController): String {
+    val winner = controller.session.state.let { it.seatOf(it.winner) }
+    return when {
+        controller.mode == Mode.LOCAL -> "${nameOf(controller, winner)} wins the board"
+        winner == controller.bottomSeat -> "You won the board"
+        else -> "${friendFirst(controller)} won the board"
+    }
+}
+
 @Composable
 private fun BoardOver(controller: GameController, onLeave: () -> Unit, onShare: (String) -> Unit) {
     controller.revision
@@ -584,11 +665,6 @@ private fun BoardOver(controller: GameController, onLeave: () -> Unit, onShare: 
     val state = session.state
     val local = controller.mode == Mode.LOCAL
     val winnerSeat = state.seatOf(state.winner)
-    val title = when {
-        local -> "${nameOf(controller, winnerSeat)} wins the board"
-        winnerSeat == controller.bottomSeat -> "You won the board"
-        else -> "${friendFirst(controller)} won the board"
-    }
     val points = if (state.lastPoints == 1) "1 point" else "${state.lastPoints} points"
     val left = state.onBoard(1 - state.winner)
     val forQueen = state.lastPoints - left
@@ -598,7 +674,7 @@ private fun BoardOver(controller: GameController, onLeave: () -> Unit, onShare: 
         else -> "$points for the coins left on the board."
     }
     Panel {
-        Text(title, style = Type.Heading, color = Ink.Ivory)
+        Text(winning(controller), style = Type.Heading, color = Ink.Ivory)
         Spacer(Modifier.height(6.dp))
         Text(reason, style = Type.Body, color = Ink.Ivory)
         Spacer(Modifier.height(14.dp))

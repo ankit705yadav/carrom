@@ -115,5 +115,11 @@ class PaletteTest {
         atLeast(3.0, "the rail of the slider", Dye.BRASS, Dye.FELT)
         atLeast(3.0, "the microphone while it listens", Dye.PLUM_DEEP, Dye.MARIGOLD)
         atLeast(3.0, "the ring round the microphone", Dye.BRASS, Dye.PLUM)
+        atLeast(3.0, "the knob of a switch that is on", Dye.PLUM_DEEP, Dye.MARIGOLD)
+        atLeast(3.0, "the knob of a switch that is off", Dye.QUIET, Dye.PLUM_DEEP)
+        atLeast(3.0, "a switch in its dialog", Dye.MARIGOLD, Dye.PLUM)
+        atLeast(3.0, "the loudspeaker on the table", Dye.QUIET, Dye.FELT_LIFT)
+        // The hand that shows how, over a table gone dark, whatever lies there.
+        for (under in listOf(Dye.FELT, Dye.BIRCH, Dye.PLUM_LIFT)) atLeast(3.0, "the hand in the dark", Dye.IVORY, over(Dye.SHADE, under, 0.74))
     }
 }

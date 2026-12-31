@@ -27,7 +27,8 @@
 # and 6 both must have heard the same, in the order it was said, sounds to the
 # byte. TALK= (nothing) plays the same game in silence.
 # PEER names another terminal player, such as one built from an older release,
-# to see that the app still plays it; one from before 0.6.0 needs TALK= as well.
+# to see that the app still plays it; one from before 0.7.0 needs RECALL= as
+# well, and one from before 0.6.0 TALK= too.
 #
 # PEER_FLAGS is handed to the player on this computer. `PEER_FLAGS=--realtime`
 # makes it behave like a phone: it aims for a second before each shot and lets
@@ -50,6 +51,7 @@ SHOTS=${SHOTS:-10}
 MORE=${MORE:-4}
 AWAY=${AWAY:-22}
 TALK=${TALK-yes}
+RECALL=${RECALL-$TALK}
 WORK=$(mktemp -d)
 FAILED=0
 
@@ -176,6 +178,24 @@ compare_talk() {
     fi
 }
 
+refs() { lines "$1" | sed -n 's/^said seat=[01] ref=\(-\{0,1\}[0-9]*\) .*/\1/p' | awk '!seen[$0]++'; }
+
+# SIDE was closed and has started again: it must have been told, in order, everything in $WORK/before.refs.
+expect_recall() {
+    [ -n "$RECALL" ] || return 0
+    if ! wait_for "$1" '^recalled ' 30; then fail "$(name "$1") was not told what had been said"; return; fi
+    lines "$1" | sed -n 's/^recalled refs=//p' | tail -1 | tr ',' '\n' > "$WORK/recalled.refs"
+    # The chat keeps the last 40. Lines meant for it while it was closed may be there already as well.
+    tail -40 "$WORK/before.refs" > "$WORK/wanted.refs"
+    grep -Fxf "$WORK/wanted.refs" "$WORK/recalled.refs" > "$WORK/both.refs"
+    if [ -s "$WORK/wanted.refs" ] && cmp -s <(sort "$WORK/both.refs") <(sort "$WORK/wanted.refs"); then
+        pass "it was told the $(grep -c . "$WORK/wanted.refs") lines said before it was closed"
+    else
+        fail "it was not told all that was said before"
+        diff "$WORK/wanted.refs" "$WORK/recalled.refs" | head -8
+    fi
+}
+
 # ------------------------------------------------------------------- set up
 
 if [ -z "${SKIP_BUILD:-}" ]; then
@@ -290,6 +310,7 @@ for side in "$HOST_SIDE" "$JOIN_SIDE"; do
     say "5. Kill and restart, on $s"
     bh=$(count "$HOST_SIDE" 'synced '); bj=$(count "$JOIN_SIDE" 'synced ')
     other=$JOIN_SIDE; [ "$side" = "$JOIN_SIDE" ] && other=$HOST_SIDE
+    refs "$other" > "$WORK/before.refs"
     "$ADB" -s "$s" shell am force-stop "$PKG"
     # The other side has not noticed yet, and says this to nobody.
     talk_on "$other" say "said-as-you-went"
@@ -297,6 +318,7 @@ for side in "$HOST_SIDE" "$JOIN_SIDE"; do
     sleep 2
     start_app "$s"
     expect_resync "after the restart" "$bh" "$bj"
+    expect_recall "$side"
     compare_talk "what was said to a phone that had just gone"
 done
 

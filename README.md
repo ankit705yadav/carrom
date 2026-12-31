@@ -13,7 +13,7 @@ other phone to phone. There is no account, no backend and nothing to host.
 <p>
 <img src="docs/words.jpg" width="250" alt="What each player just said, on a slip of birch over their own tray">
 <img src="docs/lines.jpg" width="250" alt="The quick lines open over a held Chat button, with one of them picked out">
-<img src="docs/chat.jpg" width="250" alt="The chat open over the near side of the table, with words and a voice note">
+<img src="docs/chat.jpg" width="250" alt="The chat open under the whole board, with words and a voice note">
 </p>
 
 - **Create game** makes an invite you send through any chat app.
@@ -105,19 +105,30 @@ microphone. None of it stops the game or waits for a turn.
 
 What you say goes straight to your friend's phone like the shots do. Each
 phone keeps the last 40 lines while the game is open and writes none of them
-down, so closing the app forgets them. Something said just as the connection
-drops is sent again when it is back.
+down. A phone whose app was closed gets them back from the other one when it
+returns; once both have been closed they are gone. The sound of an old voice
+note stays on the other phone until you tap the note. Something said just as
+the connection drops is sent again when it is back.
+
+With the chat open the whole board stays in view above it, only to be
+watched: close the chat to shoot. While you write, the keyboard needs the
+room, and the top of the chat says when it is your turn.
+
+In your first game a hand shows how to hold **React** and **Chat**, while
+your friend is lining up. Do it once, or tap **Got it**, and it is not shown
+again.
 
 A voice note from your friend plays as it arrives, unless the phone is on
 silent; **Settings** can make them wait to be tapped. If your friend has a
 version from before 0.6.0 the two of you can still play, but not talk. A
-0.6.0 knows only the first six emoji, and gets any other as a chat message.
+0.6.0 does everything but give the chat back to a phone that was closed.
 
 ## The rules, and settings
 
 **How to play**, on the first screen, has the rules, with four small boards
 that each play one of them: a break, a coin of your own, the queen and her
-cover, and a foul. **Settings** turns the sounds and the buzzing off.
+cover, and a foul. **Settings** turns the sounds and the buzzing off, and so
+does the loudspeaker at the top of a game.
 
 ## What "no servers" means here
 
@@ -342,12 +353,14 @@ scripts/look.sh OUT_DIR                    # every screen in every state, on one
 - **`TalkTest`**, in `:core:test`, cuts the connection after the first
   message of a conversation, then after the second, and so on to the end,
   and then again part way through putting it right. Wherever the cuts fall,
-  both phones must end with everything that was said, once, in order.
+  both phones must end with everything that was said, once, in order. It does
+  the same to a phone being told what was said before it was restarted.
 - **`scripts/two-device-test.sh`** plays a game over the real network between
   two devices, or between one device and the terminal player, and checks the
   boards match after every shot, through a spell in the background, and
   after the app is killed and restarted. Both sides talk while the shots
-  roll, and must have heard the same, voice notes to the byte. It then checks that each side knows
+  roll, and must have heard the same, voice notes to the byte, and the one
+  that was killed must be told what was said before. It then checks that each side knows
   the other's name, that a third player is turned away, that leaving is
   heard, and that a new player can take a freed seat.
 
@@ -356,7 +369,7 @@ scripts/look.sh OUT_DIR                    # every screen in every state, on one
   baselines are where the simulation has them, and `PaletteTest`, which
   holds words to a contrast of 4.5 to 1 and marks to 3 to 1 and keeps the
   four kinds of men apart for people who see colour differently.
-- **`scripts/look.sh`** opens the app stopped at about forty chosen moments
+- **`scripts/look.sh`** opens the app stopped at about fifty chosen moments
   (aiming, a shot part way, a foul, a friend away, a board won) and
   photographs each, also on a small phone, on a tablet and with large text.
   The moments are staged in `app/src/debug/kotlin/app/carrom/p2p/Showcase.kt`
@@ -391,8 +404,8 @@ rest.
   whatever game that phone has open. A friend still holding a game the host
   has since left is told it is over, and can join the new one with the same
   invite.
-- What was said is kept in memory only. A phone whose app was closed comes
-  back to the board, but not to the chat.
+- What was said is kept in memory only. A phone whose app was closed gets it
+  back from the other, so if both are closed only the board comes back.
 - Leaving tells the other player only if the two phones are connected at
   that moment. Otherwise they see their opponent as away.
 - The app can only update itself from 0.3.0 on. Earlier versions have to be

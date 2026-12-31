@@ -5,6 +5,7 @@ import carrom.core.net.Chat
 import carrom.core.net.Emoji
 import carrom.core.net.Msg
 import carrom.core.net.Pace
+import carrom.core.net.PastLine
 import carrom.core.net.Piece
 import carrom.core.net.Pieces
 import carrom.core.net.VoiceNote
@@ -14,7 +15,8 @@ import kotlin.random.Random
  * Something one of the two players said. [ref] is a number the sender made
  * up, so that a line sent again after a dropped connection can be told from
  * the same words said twice. [note] is the length in milliseconds of a voice
- * note, whose sound is had from [Talk.soundOf], or 0 for words.
+ * note, whose sound is had from [Talk.soundOf] or, if it was said before this
+ * app was started, by [Talk.fetch], or 0 for words.
  */
 data class ChatLine(val mine: Boolean, val ref: Int, val text: String, val note: Int = 0)
 
@@ -33,6 +35,11 @@ data class ChatLine(val mine: Boolean, val ref: Int, val text: String, val note:
  * time, so that a shot made meanwhile has at most [AHEAD] of them in front
  * of it, and what is said after a note waits for it.
  *
+ * An app that was closed has forgotten it all, so on its first connection it
+ * asks the other phone, which gives back the lines it still has. The sounds of
+ * old notes stay there until they are wanted, and then come one piece for each
+ * time of asking.
+ *
  * Everything that arrives was made on somebody else's phone, so it is
  * measured before it is shown: words must be as [Chat.clean] leaves them, a
  * note must be what [VoiceNote] describes, and there may not be too much of
@@ -48,6 +55,12 @@ class Talk internal constructor(
         /** A new line, from either player. The sound of a note is there already. */
         fun onSaid(line: ChatLine) {}
         fun onReacted(mine: Boolean, emoji: String) {}
+
+        /** The other phone gave back what was said before this app was started. None of it is news. */
+        fun onRecalled() {}
+
+        /** The sound of [line] that was asked for has come, or cannot be had. */
+        fun onFetched(line: ChatLine, sound: ByteArray?) {}
 
         /** Whether talking is possible, or whether a line has arrived, may have changed. */
         fun onTalkChanged() {}
@@ -91,6 +104,22 @@ class Talk internal constructor(
     private val pieces = Pieces()
     private var piecesOf = 0
 
+    /** The other phone has told this one what was said before, so there is no need to ask again. */
+    private var recalled = false
+    private var recalling = false
+
+    /** It has been told in its turn, on this connection. */
+    private var told = false
+
+    /** The old note whose sound is being asked for, and what has come of it. */
+    private var fetching: ChatLine? = null
+    private var wanted = 0
+    private val fetched = Pieces()
+
+    /** The note the other phone is asking for, cut up. */
+    private var asked: Pair<ChatLine, List<Piece>>? = null
+    private var askPace = Pace(FETCHES, Chat.WINDOW_NANOS, clock)
+
     /** The other phone is there and has something to show a line on. */
     val canTalk: Boolean get() = open && both(Caps.TALK)
 
@@ -105,6 +134,19 @@ class Talk internal constructor(
     fun isSending(line: ChatLine): Boolean = line in unheard
 
     fun soundOf(line: ChatLine): ByteArray? = sounds[line]
+
+    /**
+     * Ask the other phone for the sound of a note it gave back without one.
+     * [Listener.onFetched] says what came of it. False if there is no use in asking.
+     */
+    fun fetch(line: ChatLine): Boolean {
+        if (line.note == 0 || line in sounds || line !in said || !canSpeak || !both(Caps.HISTORY)) return false
+        if (line == fetching) return true
+        fetching = line
+        wanted = 0
+        send(Msg.Fetch(line.mine, line.ref, 0))
+        return true
+    }
 
     /** Send some words. False if nothing was sent: nobody to hear them, nothing in them, or too much at once. */
     fun say(text: String): Boolean {
@@ -187,6 +229,10 @@ class Talk internal constructor(
         open = true
         theirCaps = theirs
         onward(0)
+        told = false
+        // Before anything else, so that what is on its way over there is still marked so when this is read.
+        recalling = !recalled && canTalk && both(Caps.HISTORY)
+        if (recalling) send(Msg.Recall())
         push()
         listener?.onTalkChanged()
     }
@@ -194,6 +240,8 @@ class Talk internal constructor(
     internal fun closed() {
         if (!open) return
         open = false
+        recalling = false
+        gaveUp()
         listener?.onTalkChanged()
     }
 
@@ -205,6 +253,10 @@ class Talk internal constructor(
         onward(0)
         known.clear()
         sounds.clear()
+        // Nor is there anything they could tell of it.
+        recalled = true
+        asked = null
+        askPace = Pace(FETCHES, Chat.WINDOW_NANOS, clock)
         theirCaps = Caps.NONE
         theirPace = Pace(Chat.MOST * 2, Chat.WINDOW_NANOS, clock)
         theirNotePace = Pace(VoiceNote.MOST * 2, VoiceNote.WINDOW_NANOS, clock)
@@ -228,8 +280,98 @@ class Talk internal constructor(
                 if (emoji != null && theirPace.take()) listener?.onReacted(false, emoji) else refused++
             }
             is Msg.Note -> onNote(msg)
+            is Msg.Recall -> onRecall()
+            is Msg.Past -> onPast(msg)
+            is Msg.Fetch -> onFetch(msg)
+            is Msg.Sound -> onSound(msg)
             else -> Unit
         }
+    }
+
+    private fun onRecall() {
+        if (told || !both(Caps.HISTORY)) {
+            refused++
+            return
+        }
+        told = true
+        // What it has not answered for is sent again as it is, and is news to it.
+        send(Msg.Past(said.filter { it !in unheard }.map { PastLine(it.mine, it.ref, it.text, it.note) }))
+    }
+
+    private fun onPast(msg: Msg.Past) {
+        if (!recalling || msg.lines.size > Chat.KEEP) {
+            refused++
+            return
+        }
+        recalling = false
+        recalled = true
+        val (good, bad) = msg.lines.partition { l ->
+            if (l.note == 0) Chat.clean(l.text) == l.text else l.note in 1..VoiceNote.LONGEST_MS && l.text == VoiceNote.label(l.note)
+        }
+        refused += bad.size
+        val record = good.map { ChatLine(!it.mine, it.ref, it.text, it.note) }.distinctBy { it.mine to it.ref }
+        if (record.isEmpty()) return
+        for (line in record) if (!line.mine && line.ref !in known) know(line.ref)
+        // Whatever has been said since comes after it.
+        val numbers = record.mapTo(HashSet()) { it.mine to it.ref }
+        val all = record + said.filter { (it.mine to it.ref) !in numbers }
+        said.clear()
+        said += all.takeLast(Chat.KEEP)
+        listener?.onRecalled()
+        listener?.onTalkChanged()
+    }
+
+    private fun onFetch(msg: Msg.Fetch) {
+        if (!both(Caps.HISTORY)) {
+            refused++
+            return
+        }
+        if (!askPace.take()) {
+            refused++
+            // Told no rather than nothing, or it would wait for ever.
+            send(Msg.Sound(!msg.mine, msg.ref))
+            return
+        }
+        val line = said.firstOrNull { it.mine != msg.mine && it.ref == msg.ref }
+        val sound = line?.let(sounds::get)
+        val cut = if (line == null || sound == null) null else asked?.takeIf { it.first == line }?.second ?: Pieces.of(sound).also { asked = line to it }
+        send(Msg.Sound(!msg.mine, msg.ref, cut?.getOrNull(msg.n)))
+    }
+
+    private fun onSound(msg: Msg.Sound) {
+        val line = fetching
+        if (line == null || line.mine == msg.mine || line.ref != msg.ref) {
+            refused++
+            return
+        }
+        val piece = msg.piece ?: return gaveUp()
+        // Left over from having asked before.
+        if (piece.n != wanted) return
+        wanted++
+        if (!fetched.take(piece)) {
+            refused++
+            return gaveUp()
+        }
+        val sound = fetched.whole ?: return send(Msg.Fetch(line.mine, line.ref, wanted))
+        if (VoiceNote.lengthMs(sound) != line.note) {
+            refused++
+            return gaveUp()
+        }
+        fetching = null
+        if (line in said) sounds[line] = sound
+        listener?.onFetched(line, sound)
+    }
+
+    /** The sound that was asked for is not coming. */
+    private fun gaveUp() {
+        val line = fetching ?: return
+        fetching = null
+        listener?.onFetched(line, null)
+    }
+
+    private fun know(ref: Int) {
+        known.addLast(ref)
+        if (known.size > KNOWN) known.removeFirst()
     }
 
     private fun onNote(msg: Msg.Note) {
@@ -260,8 +402,7 @@ class Talk internal constructor(
                 refused++
                 return
             }
-            known.addLast(line.ref)
-            if (known.size > KNOWN) known.removeFirst()
+            know(line.ref)
             if (sound != null) sounds[line] = sound
             send(Msg.Heard(line.ref))
             keep(line)
@@ -276,5 +417,8 @@ class Talk internal constructor(
 
         /** How many pieces of a note may be on the line at once: enough to keep a fair one busy. */
         const val AHEAD = 2
+
+        /** Pieces of old notes the other phone may ask for in [Chat.WINDOW_NANOS]: several whole ones. */
+        const val FETCHES = 80
     }
 }

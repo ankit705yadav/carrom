@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -32,11 +32,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import app.carrom.p2p.data.Releases
 import app.carrom.p2p.data.SelfCheck
 import app.carrom.p2p.data.Update
 import app.carrom.p2p.data.Updater
@@ -127,6 +129,19 @@ fun HomeScreen(
                 Column(Modifier.widthIn(max = 460.dp)) { words() }
             }
         }
+        // On lacquer, because the board runs under it.
+        val pages = LocalUriHandler.current
+        IconButton(
+            "Carrom on GitHub",
+            onClick = {
+                try {
+                    pages.openUri(Releases.REPO)
+                } catch (_: IllegalArgumentException) {
+                    // A phone without a browser.
+                }
+            },
+            Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(12.dp).lacquer(24.dp, lifted = true),
+        ) { github(it) }
     }
 }
 

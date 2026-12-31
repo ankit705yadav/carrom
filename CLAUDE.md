@@ -41,7 +41,7 @@ Modules: `core` (pure Kotlin: simulation, rules, protocol, match flow), `net` (i
 
 **Compatibility.** `Protocol.decode` returns null for unknown message types, so older builds ignore new ones. New `Sync` fields need defaults, and optional features are announced as bits in `Caps` and sent only if the other side has them.
 
-**Talk.** `match/Talk.kt` (chat, reactions, voice notes) shares the connection but never touches the board. Lines are acknowledged by `ref`, resent after a reconnect and shown once. Voice notes go a few pieces at a time so that a shot is not held up.
+**Talk.** `match/Talk.kt` (chat, reactions, voice notes) shares the connection but never touches the board. Lines are acknowledged by `ref`, resent after a reconnect and shown once. Voice notes go a few pieces at a time so that a shot is not held up. Nothing said is stored: a restarted phone asks the other with `Recall` and gets the lines back as `Past`, which must never be announced as new, and the sound of an old note only when it is tapped (`Fetch`). `forget()` keeps all of it from whoever takes a freed seat.
 
 **App.** `AppViewModel` owns the current screen and one `GameController` per match. The controller joins session, transport, storage, sound and `Scene` (cosmetic motion only); `Talking` does the same for talk. Both are main-thread only, and Compose reads them through counters: `tick` for redrawing the board, `revision` for text. Matches are saved after every settled shot. The connection is released after a short grace period in the background and reopened on return.
 

@@ -10,13 +10,17 @@ import carrom.core.net.Chat
 import carrom.core.net.Emoji
 import carrom.core.net.MemoryLink
 import carrom.core.net.Msg
+import carrom.core.net.PastLine
 import carrom.core.net.Piece
 import carrom.core.net.Pieces
 import carrom.core.net.Protocol
+import carrom.core.net.Transport
 import carrom.core.net.VoiceNote
+import carrom.core.net.toDto
 import carrom.core.rules.Rules
 import carrom.core.rules.SEAT_GUEST
 import carrom.core.rules.SEAT_HOST
+import carrom.core.sim.SIM_VERSION
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,19 +40,31 @@ class TalkTest {
             said += line
         }
 
+        val fetched = ArrayList<Pair<ChatLine, ByteArray?>>()
+        var recalls = 0
+
+        override fun onRecalled() {
+            recalls++
+        }
+
+        override fun onFetched(line: ChatLine, sound: ByteArray?) {
+            fetched += line to sound
+        }
+
         override fun onReacted(mine: Boolean, emoji: String) {
             faces += mine to emoji
         }
     }
 
-    private inner class Table(hostCaps: Int = Caps.ALL, val guestCaps: Int = Caps.ALL) {
+    private inner class Table(val hostCaps: Int = Caps.ALL, val guestCaps: Int = Caps.ALL) {
         val link = MemoryLink()
         var now = 0L
-        val host = MatchSession(SEAT_HOST, isHost = true, Rules.newMatch(42L), link.a, caps = hostCaps, clock = { now })
+        var host = newHost()
         var guest = newGuest()
-        val hostEar = Ear().also { host.talk.listener = it }
+        var hostEar = Ear().also { host.talk.listener = it }
         var guestEar = Ear().also { guest.talk.listener = it }
 
+        private fun newHost() = MatchSession(SEAT_HOST, isHost = true, Rules.newMatch(42L), link.a, caps = hostCaps, clock = { now })
         private fun newGuest() = MatchSession(SEAT_GUEST, isHost = false, Rules.newMatch(0L), link.b, caps = guestCaps, clock = { now })
 
         init {
@@ -64,10 +80,18 @@ class TalkTest {
         }
 
         /** The joiner's app was killed: it comes back knowing nothing of what was said. */
-        fun restartGuest() {
+        fun restartGuest(pump: Int = Int.MAX_VALUE) {
             link.drop()
             guest = newGuest()
             guestEar = Ear().also { guest.talk.listener = it }
+            link.restore()
+            link.pump(pump)
+        }
+
+        fun restartHost() {
+            link.drop()
+            host = newHost()
+            hostEar = Ear().also { host.talk.listener = it }
             link.restore()
             link.pump()
         }
@@ -240,7 +264,7 @@ class TalkTest {
     }
 
     @Test
-    fun aPhoneThatWasRestartedGetsOnlyWhatItHadNotAnsweredFor() {
+    fun aPhoneThatWasRestartedIsToldWhatWasSaid() {
         val t = Table()
         t.host.talk.say("before")
         t.link.pump()
@@ -250,7 +274,8 @@ class TalkTest {
         t.link.pump()
         t.host.talk.say("lost with the app")
         t.restartGuest()
-        assertEquals(listOf("you: lost with the app"), words(t.guest.talk))
+        assertEquals(listOf("you: before", "you: lost with the app"), words(t.guest.talk))
+        assertEquals("only what it had never heard is news", listOf("lost with the app"), t.guestEar.said.map { it.text })
         assertEquals(listOf("me: before", "me: lost with the app"), words(t.host.talk))
         assertTrue(t.host.talk.chat.none(t.host.talk::isSending))
     }
@@ -370,6 +395,7 @@ class TalkTest {
         assertTrue(t.host.talk.chat.isEmpty())
         t.restartGuest()
         assertTrue(t.guest.talk.chat.isEmpty())
+        assertEquals(0, t.guestEar.recalls)
         assertTrue(t.host.talk.say("hello, whoever you are"))
         t.link.pump()
         assertEquals(listOf("you: hello, whoever you are"), words(t.guest.talk))
@@ -404,6 +430,203 @@ class TalkTest {
             assertNotNull(Protocol.decode(frame))
         }
         assertTrue(Protocol.encode(Msg.Say(Int.MIN_VALUE, "\uD83D\uDE00".repeat(Chat.MAX / 2))).size < 2_000)
+        // The longest there are, in the letters that take the most room.
+        val full = Msg.Past(List(Chat.KEEP) { PastLine(false, Int.MIN_VALUE + it, "\u0915".repeat(Chat.MAX), VoiceNote.LONGEST_MS) })
+        assertTrue(Protocol.encode(full).size < limit / 2)
+    }
+
+    /** A conversation with everything in it, all of it heard. */
+    private fun Table.converse() {
+        assertTrue(host.talk.say("one"))
+        link.pump()
+        assertTrue(guest.talk.say("eins"))
+        link.pump()
+        assertTrue(host.talk.speak(note(9_600)))
+        link.pump()
+        assertTrue(guest.talk.speak(note(1_280, 7)))
+        link.pump()
+        assertTrue(host.talk.say("two"))
+        link.pump()
+        rest()
+    }
+
+    private fun mirrored(talk: Talk) = talk.chat.map { it.copy(mine = !it.mine) }
+
+    @Test
+    fun whicheverPhoneWasRestartedGetsTheChatBack() {
+        for (which in listOf("guest", "host")) {
+            val t = Table()
+            t.converse()
+            if (which == "guest") t.restartGuest() else t.restartHost()
+            val (back, ear) = if (which == "guest") t.guest.talk to t.guestEar else t.host.talk to t.hostEar
+            val kept = if (which == "guest") t.host.talk else t.guest.talk
+            assertEquals(which, 5, back.chat.size)
+            assertEquals(which, mirrored(kept), back.chat)
+            assertEquals(1, ear.recalls)
+            assertTrue("none of it is news", ear.said.isEmpty())
+            assertEquals(0, t.host.talk.refused + t.guest.talk.refused)
+            t.cut()
+            assertEquals("asked once is enough", 1, ear.recalls)
+            assertTrue(back.say("where were we?"))
+            t.link.pump()
+            assertEquals(mirrored(kept), back.chat)
+        }
+    }
+
+    /** The line goes at every step of asking and being told, while both go on talking. */
+    @Test
+    fun aCutWhileBeingToldLosesNothingAndRepeatsNothing() {
+        for (first in 0..12) for (second in listOf(0, 1, 2, 3, 5, 100)) {
+            val t = Table()
+            t.converse()
+            t.link.drop()
+            t.link.restore()
+            t.link.pump()
+            assertTrue(t.host.talk.say("lost with the app"))
+            t.restartGuest(first)
+            if (t.guest.talk.canTalk) assertTrue(t.guest.talk.say("I am back"))
+            val spoke = t.guest.talk.chat.any { it.text == "I am back" }
+            t.link.pump(1)
+            t.link.drop()
+            t.link.restore()
+            t.link.pump(second)
+            t.cut()
+            val where = "cut after $first and $second"
+            assertEquals(where, if (spoke) 7 else 6, t.host.talk.chat.size)
+            assertEquals(where, mirrored(t.host.talk).toSet(), t.guest.talk.chat.toSet())
+            assertEquals(where, t.host.talk.chat.size, t.guest.talk.chat.size)
+            assertEquals(where, listOf("one", "eins", VoiceNote.label(9_600), VoiceNote.label(1_280), "two"), t.guest.talk.chat.take(5).map { it.text })
+            assertTrue(where, t.guest.talk.chat.none(t.guest.talk::isSending) && t.host.talk.chat.none(t.host.talk::isSending))
+            assertEquals(where, 0, t.host.talk.refused + t.guest.talk.refused)
+            assertEquals(where, 1, t.guestEar.recalls)
+        }
+    }
+
+    @Test
+    fun theSoundOfAnOldNoteIsFetchedWhenItIsWanted() {
+        val t = Table()
+        t.converse()
+        t.restartGuest()
+        val notes = t.guest.talk.chat.filter { it.note > 0 }
+        assertEquals(2, notes.size)
+        for (line in notes) {
+            assertNull(t.guest.talk.soundOf(line))
+            assertTrue(t.guest.talk.fetch(line))
+            t.link.pump()
+            val there = t.host.talk.soundOf(line.copy(mine = !line.mine))
+            assertNotNull(there)
+            assertArrayEquals(there, t.guest.talk.soundOf(line))
+            assertArrayEquals(there, t.guestEar.fetched.last().second)
+            assertFalse("it is here", t.guest.talk.fetch(line))
+        }
+        assertFalse("words have no sound", t.guest.talk.fetch(t.guest.talk.chat.first()))
+        // A shot made meanwhile has one piece in front of it at most.
+        t.restartGuest()
+        assertTrue(t.guest.talk.fetch(notes[0]))
+        t.link.pump(1)
+        val shot = Bot.bestShot(t.host.state, Rng(3L), tries = 4)
+        assertTrue(t.host.shoot(shot.strikerX, shot.vx, shot.vy))
+        t.link.pump(3)
+        assertTrue(t.guest.isRolling)
+        // Cut off half way, it says so, and can be asked for again.
+        t.link.drop()
+        assertEquals(notes[0] to null, t.guestEar.fetched.last())
+        assertFalse(t.guest.talk.fetch(notes[0]))
+        t.link.restore()
+        t.link.pump()
+        assertTrue(t.guest.talk.fetch(notes[0]))
+        t.link.pump()
+        assertNotNull(t.guestEar.fetched.last().second)
+        // Nor has the other phone kept it if it was closed since.
+        t.restartHost()
+        t.restartGuest()
+        assertTrue(t.guest.talk.fetch(notes[0]))
+        t.link.pump()
+        assertNull(t.guestEar.fetched.last().second)
+        assertEquals(0, t.host.talk.refused + t.guest.talk.refused)
+    }
+
+    @Test
+    fun nobodyIsToldThePastUnasked() {
+        val t = Table()
+        t.converse()
+        val before = t.host.talk.chat.toList()
+        val lie = PastLine(false, 1, "you said this")
+        t.forge(Msg.Past(listOf(lie)), Msg.Sound(true, before[2].ref, Piece(0, 1, "AAAA")), Msg.Sound(false, 5))
+        assertEquals(before, t.host.talk.chat)
+        assertEquals(3, t.host.talk.refused)
+        // It has been told on this connection already.
+        t.forge(Msg.Recall())
+        assertEquals(4, t.host.talk.refused)
+        // Nor may it be asked for sounds without end.
+        t.forge(*Array(200) { Msg.Fetch(false, before[2].ref, it % 3) })
+        assertTrue(t.host.talk.refused > 100)
+        assertTrue("and the game goes on", t.host.synced && t.host.canShoot())
+    }
+
+    /** What a phone that has just started makes of being told [past] by somebody who may not be honest. */
+    private fun told(vararg past: Msg.Past): MatchSession {
+        val link = MemoryLink()
+        val asking = MatchSession(SEAT_HOST, isHost = true, Rules.newMatch(42L), link.a, clock = { 0L })
+        link.b.listener = object : Transport.Listener {
+            override fun onConnected() {
+                val state = Rules.newMatch(42L)
+                link.b.send(Protocol.encode(Msg.Sync(state.toDto(), state.hash(), false, SIM_VERSION, "", Caps.ALL)))
+            }
+
+            override fun onDisconnected() = Unit
+
+            override fun onMessage(frame: ByteArray) {
+                if (Protocol.decode(frame) is Msg.Recall) for (p in past) link.b.send(Protocol.encode(p))
+            }
+        }
+        link.a.connect()
+        link.b.connect()
+        link.pump()
+        assertTrue(asking.synced)
+        return asking
+    }
+
+    @Test
+    fun thePastIsMeasuredAsWell() {
+        val lines = listOf(
+            PastLine(true, 1, "fine"), PastLine(true, 1, "the same number"), PastLine(true, 2, "a\u202Eb"), PastLine(false, 3, ""),
+            PastLine(true, 4, "not a label", 1_280), PastLine(true, 5, VoiceNote.label(999_000), 999_000), PastLine(true, 6, "x", -1),
+        )
+        val talk = told(Msg.Past(lines)).talk
+        assertEquals(listOf("you: fine"), words(talk))
+        assertEquals(5, talk.refused)
+        val twice = told(Msg.Past(lines.take(1)), Msg.Past(listOf(PastLine(false, 9, "and another thing")))).talk
+        assertEquals("asked once, told once", listOf("you: fine"), words(twice))
+        val endless = told(Msg.Past(List(Chat.KEEP + 1) { PastLine(true, it, "line $it") })).talk
+        assertTrue(endless.chat.isEmpty() && endless.refused == 1)
+    }
+
+    /** Going back and forth between two notes leaves pieces of both on the way. */
+    @Test
+    fun changingOnesMindAboutANoteDoesNotSpoilIt() {
+        val t = Table()
+        t.converse()
+        t.restartGuest()
+        val (long, short) = t.guest.talk.chat.filter { it.note > 0 }
+        for (line in listOf(long, short, long, long)) assertTrue(t.guest.talk.fetch(line))
+        t.link.pump()
+        assertArrayEquals(t.host.talk.soundOf(long.copy(mine = !long.mine)), t.guest.talk.soundOf(long))
+        assertEquals(1, t.guestEar.fetched.size)
+    }
+
+    @Test
+    fun aBuildThatKnowsNoPastIsNotAskedForIt() {
+        val before = Caps.TALK or Caps.VOICE or Caps.EMOJI
+        val t = Table(guestCaps = before)
+        assertEquals("nothing went out", 0, t.link.pump())
+        t.host.talk.say("hello")
+        t.link.pump()
+        t.restartGuest()
+        assertTrue(t.guest.talk.chat.isEmpty())
+        t.restartHost()
+        assertTrue(t.host.talk.chat.isEmpty())
+        assertEquals(0, t.host.talk.refused + t.guest.talk.refused)
     }
 
     @Test

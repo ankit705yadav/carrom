@@ -6,8 +6,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /** Whether the player wants to hear the game, to feel it, and to hear voice notes without asking. All of it, until told otherwise. */
-class Senses(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("senses", Context.MODE_PRIVATE)
+class Senses(context: Context, file: String = "senses") {
+    private val prefs = context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
 
     var sounds by mutableStateOf(prefs.getBoolean(SOUNDS, true))
         private set

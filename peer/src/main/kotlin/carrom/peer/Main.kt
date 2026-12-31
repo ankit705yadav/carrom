@@ -189,6 +189,8 @@ private class Player(
                 session.talk.soundOf(line)?.let { say("noted seat=${seatOf(line.mine)} ref=${line.ref} ms=${line.note} sum=${CRC32().apply { update(it) }.value}") }
             }
 
+            override fun onRecalled() = say("recalled refs=${session.talk.chat.joinToString(",") { it.ref.toString() }}")
+
             override fun onReacted(mine: Boolean, emoji: String) = say("reacted seat=${seatOf(mine)} emoji=$emoji")
         }
         table.execute { transport.connect() }

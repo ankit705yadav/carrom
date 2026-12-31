@@ -350,7 +350,9 @@ class MatchSession(
             is Msg.Rematch -> onRematch(msg)
             is Msg.Leave -> onLeave()
             is Msg.Refused -> onRefused(msg)
-            is Msg.Say, is Msg.Note, is Msg.Got, is Msg.Heard, is Msg.React -> talk.hear(msg)
+            is Msg.Say, is Msg.Note, is Msg.Got, is Msg.Heard, is Msg.React,
+            is Msg.Recall, is Msg.Past, is Msg.Fetch, is Msg.Sound,
+            -> talk.hear(msg)
         }
     }
 
